@@ -54,8 +54,31 @@ class SpeechRecognizer:
         assert self._recognizer is not None, "call load() first"
         return json.loads(self._recognizer.FinalResult()).get("text", "").strip()
 
+    def keyword_spotter(self, words, decoys=()) -> "KeywordSpotter":
+        assert self._model is not None, "call load() first"
+        return KeywordSpotter(self._model, self.sample_rate, words, decoys)
+
     def reset(self) -> None:
         """Drop anything buffered — used after playback so the robot's own
         voice cannot bleed into the next utterance."""
         assert self._recognizer is not None, "call load() first"
         self._recognizer.Reset()
+
+
+class KeywordSpotter:
+    """Recognizes a handful of words quickly, sharing an already loaded model.
+
+    It reacts to partial results: waiting for the end of the utterance would
+    make "stop" the slowest word the robot knows."""
+
+    def __init__(self, model, sample_rate: int, words, decoys=()):
+        self.words = set(words)
+        grammar = json.dumps([*sorted(self.words), *decoys, "[unk]"], ensure_ascii=False)
+        self._recognizer = vosk.KaldiRecognizer(model, sample_rate, grammar)
+
+    def heard(self, chunk: bytes) -> bool:
+        if self._recognizer.AcceptWaveform(chunk):
+            text = json.loads(self._recognizer.Result()).get("text", "")
+        else:
+            text = json.loads(self._recognizer.PartialResult()).get("partial", "")
+        return not self.words.isdisjoint(text.split())

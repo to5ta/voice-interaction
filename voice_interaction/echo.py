@@ -37,6 +37,8 @@ class EchoApp:
         voice: str = None,
         events: str = None,
         typed_input: bool = False,
+        greeting: str = None,
+        stop_words: str = None,
     ):
         self.language = cfg.get_language(lang)
         self.input_device = input_device
@@ -45,6 +47,11 @@ class EchoApp:
         self.events = Events(events)
         self.typed_input = typed_input
         self._typed = queue.Queue()
+        self.greeting = greeting or cfg.GREETING
+        words = (stop_words or cfg.STOP_WORDS or "").lower().replace(",", " ")
+        self.stop_words = set(words.split())
+        self._interrupted = threading.Event()
+        self._in_turn = False
         self.recognizer = SpeechRecognizer(lang=self.language.code)
         self.synthesizer = Synthesizer(lang=self.language.code, voice=voice)
         self.endpointer = Endpointer(threshold=threshold, silence_sec=silence_sec)
@@ -78,25 +85,80 @@ class EchoApp:
         print(f"  heard   : {text}")
         self.events.emit("thinking", heard=text)
 
+        if self._is_stop(text):  # nothing left to interrupt, and not a question
+            self.events.emit("stopped")
+            self.recognizer.reset()
+            return
+
         # The robot must not hear itself: muting around the whole reply is
-        # what stops the echo app from echoing its own echo forever.
-        mic.mute()
+        # what stops the echo app from echoing its own echo forever. With stop
+        # words the mic stays open, but only the stop listener gets the audio.
+        self._interrupted.clear()
+        done = threading.Event()
+        watcher = None
+        if self.stop_words:
+            mic.drain()
+            watcher = threading.Thread(target=self._watch_for_stop, args=(mic, done), daemon=True)
+            watcher.start()
+        else:
+            mic.mute()
+        self._in_turn = True
         try:
             for part in self._reply_parts(text):
-                self.events.emit("speaking", answer=part)
-                started = time.monotonic()
-                wav_bytes = self.synthesizer.synthesize(part)
-                synth_sec = time.monotonic() - started
-                print(f"  speaking ... ({synth_sec:.2f}s synthesis)")
-                audio.play_wav(wav_bytes, device=self.output_device)
+                # No break: _reply_parts notices too and winds itself down.
+                if not self._interrupted.is_set():
+                    self._speak(part)
         finally:
-            mic.unmute()
+            self._in_turn = False
+            done.set()
+            if watcher:
+                watcher.join()
+            mic.unmute()  # also drops what was recorded meanwhile
             self.recognizer.reset()
+        if self._interrupted.is_set():
+            print("  stopped.")
+            self.events.emit("stopped")
 
     def _read_typed(self) -> None:
         for line in sys.stdin:
-            if line.strip():
-                self._typed.put(line.strip())
+            text = line.strip()
+            if text and self._in_turn and self._is_stop(text):
+                self._interrupted.set()
+            elif text:
+                self._typed.put(text)
+
+    def _is_stop(self, text: str) -> bool:
+        words = [w.strip(".,!?") for w in text.lower().split()]
+        return bool(words) and self.stop_words.issuperset(words)
+
+    def _watch_for_stop(self, mic, done: threading.Event) -> None:
+        """Runs beside the reply and listens for nothing but the stop words."""
+        spotter = self.recognizer.keyword_spotter(
+            self.stop_words, cfg.STOP_DECOYS.get(self.language.code, "").split())
+        while not done.is_set() and not self._interrupted.is_set():
+            chunk = mic.read(timeout=0.2)
+            if chunk and spotter.heard(chunk):
+                self._interrupted.set()
+
+    def _speak(self, text: str) -> None:
+        self.events.emit("speaking", answer=text)
+        started = time.monotonic()
+        wav_bytes = self.synthesizer.synthesize(text)
+        # Synthesis takes a moment on a Nano; "stop" may have come meanwhile.
+        if self._interrupted.is_set():
+            return
+        print(f"  speaking ... ({time.monotonic() - started:.2f}s synthesis)")
+        if self.stop_words:
+            audio.play_wav(wav_bytes, device=self.output_device, interrupted=self._interrupted)
+        else:
+            audio.play_wav(wav_bytes, device=self.output_device)
+
+    def _greet(self, mic) -> None:
+        mic.mute()
+        try:
+            self._speak(self.greeting)
+        finally:
+            mic.unmute()
 
     def run(self) -> int:
         if self.typed_input:
@@ -107,6 +169,8 @@ class EchoApp:
         with audio.Microphone(device=self.input_device) as mic:
             self.events.emit("calibrating")
             self._calibrate(mic)
+            if self.greeting:
+                self._greet(mic)
             self.events.emit("listening")
             print(f"\nReady - speak {self.language.label}. "
                   f"A pause of {self.endpointer.silence_sec:.1f}s ends your turn. "

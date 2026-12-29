@@ -257,6 +257,11 @@ Useful options: `--lang de|en`, `--input-device`/`--output-device` (index or nam
 (`listening`, `hearing`, `thinking`, `speaking` ...), for a display or an LED ring to follow.
 With `--stdin`, typed lines join the same conversation as spoken ones.
 
+`--greeting "Hallo!"` is spoken once everything is loaded. `--stop-words stopp,stop` lets you cut
+the robot off mid-answer. The microphone then stays open while it talks, so use a headset or an
+echo-cancelling microphone. Similar-sounding words can trigger it; for anything that moves, it is
+a convenience and no replacement for a physical stop switch.
+
 ## Configuration
 
 Every setting is an environment variable, so a deployment can be tuned without touching code.
@@ -275,6 +280,8 @@ CLI flags override them.
 | `VI_TTS_THREADS` | `2` | ONNX Runtime threads for Piper |
 | `VI_LLM_MODEL` | `qwen2.5-0.5b` | Which chat model (see below) |
 | `VI_LLM_THREADS` | `2` | llama.cpp threads |
+| `VI_GREETING` | – | Spoken once when everything is ready |
+| `VI_STOP_WORDS` | – | Words that interrupt an answer, comma-separated |
 | `VI_LLM_URL` | – | Ask a running `llama-server` instead of loading a model |
 | `VI_LLM_GPU_LAYERS` | `0` | Layers on the GPU; `-1` = all. Needs a CUDA build |
 | `VI_LLM_MAX_TOKENS` | `80` | Hard cap on the answer length |

@@ -146,6 +146,8 @@ def cmd_echo(args) -> int:
         show_partial=not args.no_partial,
         events=args.events,
         typed_input=args.stdin,
+        greeting=args.greeting,
+        stop_words=args.stop_words,
         voice=args.voice,
     )
 
@@ -162,6 +164,8 @@ def cmd_chat(args) -> int:
         show_partial=not args.no_partial,
         events=args.events,
         typed_input=args.stdin,
+        greeting=args.greeting,
+        stop_words=args.stop_words,
         llm_model=args.llm_model,
         max_tokens=args.max_tokens,
         system_prompt=args.system,
@@ -335,6 +339,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="append the robot's state as JSON lines to this file or pipe")
     p.add_argument("--stdin", action="store_true",
                    help="also take typed lines from standard input as if they were spoken")
+    p.add_argument("--greeting", default=None, metavar="TEXT",
+                   help="say this once everything is loaded")
+    p.add_argument("--stop-words", default=None, metavar="WORDS",
+                   help="words that interrupt the robot, e.g. 'stopp,stop'; keeps the mic open "
+                        "while it speaks, so use a headset")
     p.add_argument("--voice", default=None,
                    help="override the language preset's Piper voice, e.g. de_DE-thorsten_emotional-medium")
     p.set_defaults(func=cmd_echo)
@@ -349,6 +358,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="append the robot's state as JSON lines to this file or pipe")
     p.add_argument("--stdin", action="store_true",
                    help="also take typed lines from standard input as if they were spoken")
+    p.add_argument("--greeting", default=None, metavar="TEXT",
+                   help="say this once everything is loaded")
+    p.add_argument("--stop-words", default=None, metavar="WORDS",
+                   help="words that interrupt the robot, e.g. 'stopp,stop'; keeps the mic open "
+                        "while it speaks, so use a headset")
     p.add_argument("--voice", default=None,
                    help="override the language preset's Piper voice, e.g. de_DE-thorsten_emotional-medium")
     p.set_defaults(func=cmd_chat)

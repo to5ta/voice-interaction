@@ -127,6 +127,21 @@ LLM_TEMPERATURE = float(os.environ.get("VI_LLM_TEMPERATURE", "0.7"))
 # Overrides the built-in per-language persona, e.g. to give the robot a job.
 LLM_SYSTEM_PROMPT = os.environ.get("VI_LLM_SYSTEM_PROMPT") or None
 
+# Spoken once everything is loaded and the robot is about to listen.
+GREETING = os.environ.get("VI_GREETING") or None
+
+# Comma-separated words that silence the robot mid-answer. Off by default: the
+# microphone then stays open while the robot talks, which is only sound with a
+# headset or an echo-cancelling microphone.
+STOP_WORDS = os.environ.get("VI_STOP_WORDS") or None
+
+# The stop listener only knows the stop words and these. Without similar-
+# sounding alternatives it squeezes "Topf" or "kannst du" into "stopp".
+STOP_DECOYS = {
+    "de": "topf stock kopf hopp top doch noch kannst du das ist ja und ich nein was",
+    "en": "top shop drop stock hop what not and the you is it yes no",
+}
+
 # Ask a running llama.cpp `llama-server` instead of loading a model in this
 # process, e.g. http://127.0.0.1:8080. This is how a Nano answers on its GPU:
 # CUDA 10.2 needs a patched build that llama-cpp-python has no wheel for.

@@ -86,9 +86,13 @@ class Microphone:
         with self._queue.mutex:
             self._queue.queue.clear()
 
-    def read(self) -> bytes:
-        """Block until the next chunk of captured audio is available."""
-        return self._queue.get()
+    def read(self, timeout: float = None) -> Optional[bytes]:
+        """Block until the next chunk of captured audio is available, or
+        return None once `timeout` seconds have passed without one."""
+        try:
+            return self._queue.get(timeout=timeout)
+        except queue.Empty:
+            return None
 
     def chunks(self) -> Iterator[bytes]:
         while True:
@@ -102,11 +106,25 @@ def wav_to_array(wav_bytes: bytes):
     return np.frombuffer(frames, dtype=np.int16), sample_rate
 
 
-def play_wav(wav_bytes: bytes, device=None) -> None:
+def play_wav(wav_bytes: bytes, device=None, interrupted=None) -> None:
     """Blocking playback — callers that must not transcribe their own output
-    mute the microphone around this call."""
+    mute the microphone around this call.
+
+    With a threading.Event as `interrupted`, setting it from any thread cuts
+    the sound off within a fraction of a second."""
     samples, sample_rate = wav_to_array(wav_bytes)
     out_device = resolve_device(device if device is not None else cfg.OUTPUT_DEVICE, want_input=False)
+    if interrupted is not None:
+        # Only this thread touches the stream; the other one just sets the flag.
+        block = sample_rate // 20
+        with sd.OutputStream(samplerate=sample_rate, device=out_device,
+                             channels=1, dtype="int16") as stream:
+            for start in range(0, len(samples), block):
+                if interrupted.is_set():
+                    stream.abort()  # drop what is still buffered
+                    return
+                stream.write(samples[start:start + block])
+        return
     sd.play(samples, samplerate=sample_rate, device=out_device)
     sd.wait()
 

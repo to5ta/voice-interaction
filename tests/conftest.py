@@ -37,7 +37,7 @@ class FakeMicrophone:
     def unmute(self):
         pass
 
-    def read(self) -> bytes:
+    def read(self, timeout: float = None) -> bytes:
         chunk, self.samples = self.samples[:cfg.BLOCK_SIZE], self.samples[cfg.BLOCK_SIZE:]
         return chunk.tobytes()
 

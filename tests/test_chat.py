@@ -22,7 +22,7 @@ from voice_interaction import chat as chat_module
 from voice_interaction.chat import ChatApp
 from voice_interaction.llm import Responder, clean_for_speech, sentences
 
-from conftest import FakeMicrophone, needs_models, quiet
+from conftest import FakeMicrophone, needs_models, quiet, to_mic_rate
 
 
 # --- Sentence streaming ---------------------------------------------------
@@ -226,6 +226,94 @@ def test_chat_speaks_every_sentence_of_the_answer(monkeypatch, no_llm, spoken_ph
     # The first sentence must be audible, not an empty buffer.
     played, rate = audio.wav_to_array(spoken[0])
     assert np.abs(played).max() > 1000
+
+
+@needs_models
+def test_the_greeting_is_spoken_before_listening(monkeypatch, no_llm, tmp_path):
+    mic = FakeMicrophone(quiet(2.0, 8))
+    monkeypatch.setattr(audio, "Microphone", lambda **kwargs: mic)
+    monkeypatch.setattr(audio, "play_wav", lambda wav_bytes, device=None: None)
+    path = tmp_path / "events.jsonl"
+
+    ChatApp(lang="de", greeting="Hallo, ich bin startklar.", events=str(path)).run()
+
+    events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert [e["state"] for e in events] == ["loading", "calibrating", "speaking", "listening"]
+    assert events[2]["answer"] == "Hallo, ich bin startklar."
+    assert mic.muted_for == 1
+    assert no_llm.asked == []
+
+
+@needs_models
+@pytest.mark.parametrize("text, expected", [
+    ("Stopp!", True),
+    ("Roboter stopp", True),
+    ("Ich habe eine Spinne im Topf gefunden.", False),
+    ("Kannst du mir helfen?", False),
+])
+def test_the_stop_word_is_told_from_similar_words(text, expected):
+    app = ChatApp(lang="de", stop_words="stopp, stop")
+    app.recognizer.load()
+    app.synthesizer.load()
+    samples, rate = audio.wav_to_array(app.synthesizer.synthesize(text))
+    mic = FakeMicrophone(np.concatenate([quiet(0.3), to_mic_rate(samples, rate), quiet(0.6)]))
+    done = threading.Event()
+    read = mic.read
+
+    def read_until_empty(timeout=None):
+        chunk = read()
+        if not chunk:
+            done.set()
+        return chunk
+
+    mic.read = read_until_empty
+    app._watch_for_stop(mic, done)
+    assert app._interrupted.is_set() is expected
+
+
+@needs_models
+def test_stop_cuts_the_answer_short(monkeypatch, no_llm, spoken_phrase, tmp_path):
+    """After "stop" nothing more is spoken, the model is told to give up, and
+    the robot is listening again."""
+    mic = FakeMicrophone(np.concatenate([quiet(1.2, 1), spoken_phrase, quiet(2.0, 2)]))
+    monkeypatch.setattr(audio, "Microphone", lambda **kwargs: mic)
+    path = tmp_path / "events.jsonl"
+    app = ChatApp(lang="de", show_partial=False, stop_words="stopp", events=str(path))
+    monkeypatch.setattr(app, "_watch_for_stop", lambda mic, done: done.wait())
+    cancelled = []
+    no_llm.cancel = lambda: cancelled.append(True)
+    spoken = []
+
+    def play(wav_bytes, device=None, interrupted=None):
+        spoken.append(wav_bytes)
+        interrupted.set()
+
+    monkeypatch.setattr(audio, "play_wav", play)
+    app.run()
+
+    states = [json.loads(line)["state"] for line in path.read_text(encoding="utf-8").splitlines()]
+    assert states[-4:] == ["thinking", "speaking", "stopped", "listening"]
+    assert len(spoken) == 1 and cancelled == [True]
+
+
+@needs_models
+def test_stop_alone_is_not_a_question(monkeypatch, no_llm):
+    monkeypatch.setattr("sys.stdin", io.StringIO("Stopp!\n"))
+    monkeypatch.setattr(audio, "Microphone", lambda **kwargs: FakeMicrophone(quiet(2.0, 9)))
+    ChatApp(lang="de", typed_input=True, stop_words="stopp").run()
+    assert no_llm.asked == []
+
+
+def test_a_cancelled_answer_ends_early_and_is_not_remembered():
+    responder = ScriptedResponder(["Erstens ist alles gut. ", "Zweitens ", "auch."])
+    complete = responder._complete
+    responder._complete = lambda text: (piece for piece in complete(text))
+    stream = responder.stream("wie geht es dir")
+    assert next(stream) == "Erstens ist alles gut."
+    responder.cancel()
+    list(stream)
+    responder.reply("und sonst")
+    assert [m["role"] for m in responder.prompts[1]] == ["system", "user"]
 
 
 @needs_models

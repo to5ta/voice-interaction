@@ -17,6 +17,7 @@ its tests keep running — on machines that never installed it."""
 import collections
 import json
 import logging
+import threading
 import unicodedata
 import urllib.error
 import urllib.request
@@ -180,6 +181,7 @@ class Responder:
         self.last_token_count = 0
         self.server_url = (server_url or cfg.LLM_URL or "").rstrip("/") or None
         self._llm = None
+        self._cancelled = threading.Event()
 
     def load(self) -> None:
         if self.server_url:
@@ -229,6 +231,10 @@ class Responder:
             self.n_ctx,
             self.gpu_layers,
         )
+
+    def cancel(self) -> None:
+        """Abandon the running answer at the next token, from any thread."""
+        self._cancelled.set()
 
     def reset(self) -> None:
         """Forget the conversation so far."""
@@ -306,6 +312,9 @@ class Responder:
             stream = self._complete(text)
 
         for piece in stream:
+            if self._cancelled.is_set():
+                stream.close()  # tells a server to stop generating, too
+                return
             delta = piece["choices"][0].get("delta", {}).get("content")
             if delta:
                 collected.append(delta)
@@ -316,11 +325,14 @@ class Responder:
 
         The exchange is remembered only once the stream has been consumed to
         the end, so an interrupted answer leaves no half turn in the history."""
+        self._cancelled.clear()
         collected: List[str] = []
         yield from sentences(self._tokens(text, collected))
         # llama.cpp streams one token per chunk, so this is the answer length
         # in tokens — enough to report tokens/s without a second tokenizer pass.
         self.last_token_count = len(collected)
+        if self._cancelled.is_set():
+            return
         answer = clean_for_speech("".join(collected))
         if answer and self._history.maxlen:
             self._history.append({"role": "user", "content": text})

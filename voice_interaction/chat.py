@@ -88,12 +88,18 @@ class ChatApp(EchoApp):
             finally:
                 sentences.put(None)
 
-        threading.Thread(target=generate, daemon=True).start()
+        worker = threading.Thread(target=generate, daemon=True)
+        worker.start()
 
         started = time.monotonic()
         answered = False
         while True:
-            item = sentences.get()
+            try:
+                item = sentences.get(timeout=0.1)
+            except queue.Empty:
+                if self._interrupted.is_set():
+                    break
+                continue
             if item is None:
                 break
             if isinstance(item, Exception):
@@ -104,7 +110,14 @@ class ChatApp(EchoApp):
                 answered = True
             print(f"  answer  : {item}")
             yield item
-        if not answered:
+            if self._interrupted.is_set():
+                break
+        if self._interrupted.is_set():
+            # One model, one answer at a time: let the abandoned one wind down
+            # before the next question can start another.
+            self.responder.cancel()
+            worker.join(timeout=10)
+        elif not answered:
             print("  answer  : (the model said nothing)")
 
 
