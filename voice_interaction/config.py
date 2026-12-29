@@ -127,6 +127,11 @@ LLM_TEMPERATURE = float(os.environ.get("VI_LLM_TEMPERATURE", "0.7"))
 # Overrides the built-in per-language persona, e.g. to give the robot a job.
 LLM_SYSTEM_PROMPT = os.environ.get("VI_LLM_SYSTEM_PROMPT") or None
 
+# Ask a running llama.cpp `llama-server` instead of loading a model in this
+# process, e.g. http://127.0.0.1:8080. This is how a Nano answers on its GPU:
+# CUDA 10.2 needs a patched build that llama-cpp-python has no wheel for.
+LLM_URL = os.environ.get("VI_LLM_URL") or None
+
 # --- Endpointing ("Threshold-Pause") -------------------------------------
 # Silence after speech that ends an utterance.
 SILENCE_SEC = float(os.environ.get("VI_SILENCE_SEC", "0.8"))

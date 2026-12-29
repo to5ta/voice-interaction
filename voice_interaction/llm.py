@@ -15,8 +15,11 @@ llama-cpp-python is imported lazily: the speech stack must keep working — and
 its tests keep running — on machines that never installed it."""
 
 import collections
+import json
 import logging
 import unicodedata
+import urllib.error
+import urllib.request
 from typing import Iterable, Iterator, List, Optional
 
 from . import config as cfg
@@ -157,6 +160,7 @@ class Responder:
         system_prompt: str = None,
         history_turns: int = None,
         gpu_layers: int = None,
+        server_url: str = None,
     ):
         self.language = cfg.get_language(lang)
         self.model = cfg.get_llm_model(model)
@@ -174,9 +178,13 @@ class Responder:
         # Two messages per exchange: the question and the answer.
         self._history = collections.deque(maxlen=max(0, turns) * 2)
         self.last_token_count = 0
+        self.server_url = (server_url or cfg.LLM_URL or "").rstrip("/") or None
         self._llm = None
 
     def load(self) -> None:
+        if self.server_url:
+            self._check_server()
+            return
         path = cfg.llm_path(self.model)
         if not path.exists():
             raise FileNotFoundError(
@@ -233,7 +241,50 @@ class Responder:
             {"role": "user", "content": text},
         ]
 
+    def _check_server(self) -> None:
+        """Fail at startup, not on the first question."""
+        try:
+            with urllib.request.urlopen(self.server_url + "/health", timeout=5):
+                pass
+        except OSError as exc:  # URLError and HTTPError (503 while loading) too
+            raise SystemExit(f"No LLM server ready at {self.server_url}: {exc}") from exc
+
+    def _complete_remote(self, text: str) -> Iterator[dict]:
+        """Same chunks as llama-cpp-python, read from llama-server instead."""
+        body = json.dumps({
+            "messages": self._messages(text),
+            "stream": True,
+            "max_tokens": self.max_tokens,
+            "temperature": self.temperature,
+            "top_p": 0.9,
+            "repeat_penalty": 1.1,
+        }).encode()
+        request = urllib.request.Request(
+            self.server_url + "/v1/chat/completions", body,
+            {"Content-Type": "application/json"},
+        )
+        try:
+            response = urllib.request.urlopen(request, timeout=60)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 400:  # what the server says when the context is full
+                raise ValueError(exc.read().decode("utf-8", "replace")) from exc
+            raise
+        return self._read_events(response)
+
+    @staticmethod
+    def _read_events(response) -> Iterator[dict]:
+        with response:
+            for raw in response:
+                line = raw.decode("utf-8").strip()
+                if not line.startswith("data: ") or line == "data: [DONE]":
+                    continue
+                piece = json.loads(line[len("data: "):])
+                if piece.get("choices"):
+                    yield piece
+
     def _complete(self, text: str):
+        if self.server_url:
+            return self._complete_remote(text)
         assert self._llm is not None, "call load() first"
         return self._llm.create_chat_completion(
             messages=self._messages(text),

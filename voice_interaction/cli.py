@@ -163,6 +163,7 @@ def cmd_chat(args) -> int:
         system_prompt=args.system,
         n_threads=args.threads,
         gpu_layers=args.gpu_layers,
+        server_url=args.llm_url,
         voice=args.voice,
     )
 
@@ -178,6 +179,7 @@ def cmd_ask(args) -> int:
         system_prompt=args.system,
         n_threads=args.threads,
         gpu_layers=args.gpu_layers,
+        server_url=args.llm_url,
         speak=args.speak,
         output_device=args.output_device,
         voice=args.voice,
@@ -244,10 +246,11 @@ def cmd_selftest(args) -> int:
         from .llm import Responder
 
         responder = Responder(lang=lang.code, model=args.llm_model)
-        models.require_llm(responder.model.name)
+        if not responder.server_url:
+            models.require_llm(responder.model.name)
         started = time.monotonic()
         responder.load()
-        print(f"\nllm       : {responder.model.name}, loaded in {time.monotonic() - started:.2f}s")
+        print(f"\nllm       : {responder.server_url or responder.model.name}, ready in {time.monotonic() - started:.2f}s")
 
         started = time.monotonic()
         first_sec = None
@@ -302,6 +305,9 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--gpu-layers", type=int, default=None, metavar="N",
                        help="layers to offload to a GPU; -1 is all of them "
                             f"(default: {cfg.LLM_GPU_LAYERS}, CPU only). Needs a CUDA build.")
+        p.add_argument("--llm-url", default=None, metavar="URL",
+                       help="ask a running llama-server instead of loading a model here, "
+                            "e.g. http://127.0.0.1:8080")
 
     p = sub.add_parser("devices", help="list audio input/output devices")
     p.set_defaults(func=cmd_devices)

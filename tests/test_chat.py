@@ -8,7 +8,10 @@ whether the microphone stays muted while the robot talks.
 Run with: pytest
 """
 
+import json
+import threading
 import types
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import numpy as np
 import pytest
@@ -115,6 +118,67 @@ def test_model_and_gpu_choice_reach_the_responder():
     assert app.responder.n_threads == 8
 
 
+# --- Asking a llama-server -------------------------------------------------
+
+@pytest.fixture
+def llm_server():
+    """A stand-in for llama-server that records requests and can refuse them."""
+    state = types.SimpleNamespace(requests=[], refuse=0, url=None)
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+
+        def do_POST(self):
+            state.requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            if state.refuse:
+                state.refuse -= 1
+                self.send_response(400)
+                self.end_headers()
+                self.wfile.write(b"exceeds the available context size")
+                return
+            self.send_response(200)
+            self.end_headers()
+            deltas = [{"role": "assistant"}, {"content": "Mir geht"}, {"content": " es schön."}, {}]
+            for delta in deltas:
+                event = json.dumps({"choices": [{"delta": delta}]}, ensure_ascii=False)
+                self.wfile.write(f"data: {event}\n\n".encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    state.url = f"http://127.0.0.1:{server.server_port}"
+    yield state
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_server_answers_without_a_local_model(llm_server):
+    responder = Responder(server_url=llm_server.url + "/")
+    responder.load()
+    assert responder.reply("wie geht es dir") == "Mir geht es schön."
+    responder.reply("und sonst")
+    roles = [m["role"] for m in llm_server.requests[1]["messages"]]
+    assert roles == ["system", "user", "assistant", "user"]
+
+
+def test_a_full_context_on_the_server_drops_the_history(llm_server):
+    responder = Responder(server_url=llm_server.url)
+    responder.reply("wie geht es dir")
+    llm_server.refuse = 1
+    assert responder.reply("und sonst") == "Mir geht es schön."
+    assert [m["role"] for m in llm_server.requests[-1]["messages"]] == ["system", "user"]
+
+
+def test_a_missing_server_is_reported_at_startup():
+    with pytest.raises(SystemExit, match="No LLM server"):
+        Responder(server_url="http://127.0.0.1:9").load()
+
+
 # --- The loop -------------------------------------------------------------
 
 class FakeResponder:
@@ -126,6 +190,7 @@ class FakeResponder:
         self.model = types.SimpleNamespace(name="fake")
         self.n_threads = 1
         self.gpu_layers = 0
+        self.server_url = None
         self.max_tokens = 32
         self.asked = []
 

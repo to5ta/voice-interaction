@@ -20,9 +20,16 @@ from .echo import EchoApp
 from .llm import Responder
 
 
+def _name(responder) -> str:
+    """Behind a server the model is the server's business, not ours to claim."""
+    return "" if responder.server_url else f"{responder.model.name}, "
+
+
 def _where(responder) -> str:
     """Where the model actually ended up — the one thing you want in the log
     when the same command is fast on one machine and slow on another."""
+    if responder.server_url:
+        return f"server {responder.server_url}"
     if responder.gpu_layers:
         layers = "all layers" if responder.gpu_layers < 0 else f"{responder.gpu_layers} layers"
         return f"{layers} on the GPU"
@@ -38,6 +45,7 @@ class ChatApp(EchoApp):
         history_turns: int = None,
         n_threads: int = None,
         gpu_layers: int = None,
+        server_url: str = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -49,15 +57,17 @@ class ChatApp(EchoApp):
             history_turns=history_turns,
             n_threads=n_threads,
             gpu_layers=gpu_layers,
+            server_url=server_url,
         )
 
     def _load(self) -> None:
         super()._load()
-        models.require_llm(self.responder.model.name)
+        if not self.responder.server_url:
+            models.require_llm(self.responder.model.name)
         started = time.monotonic()
         self.responder.load()
-        print(f"LLM loaded in {time.monotonic() - started:.1f}s "
-              f"({self.responder.model.name}, {_where(self.responder)}, "
+        print(f"LLM ready in {time.monotonic() - started:.1f}s "
+              f"({_name(self.responder)}{_where(self.responder)}, "
               f"max {self.responder.max_tokens} tokens)")
 
     def _reply_parts(self, text: str):
@@ -108,7 +118,8 @@ def main(**kwargs) -> int:
 
 def ask(text: str, lang: str = None, llm_model: str = None, max_tokens: int = None,
         system_prompt: str = None, n_threads: int = None, gpu_layers: int = None,
-        speak: bool = False, output_device=None, voice: str = None) -> int:
+        speak: bool = False, output_device=None, voice: str = None,
+        server_url: str = None) -> int:
     """One question, one answer — no microphone involved.
 
     The way to check the chat mode over SSH on a headless robot, the fastest
@@ -116,12 +127,13 @@ def ask(text: str, lang: str = None, llm_model: str = None, max_tokens: int = No
     tokens per second — the way to compare models and machines."""
     responder = Responder(lang=lang, model=llm_model, max_tokens=max_tokens,
                           system_prompt=system_prompt, n_threads=n_threads,
-                          gpu_layers=gpu_layers)
-    models.require_llm(responder.model.name)
+                          gpu_layers=gpu_layers, server_url=server_url)
+    if not responder.server_url:
+        models.require_llm(responder.model.name)
     started = time.monotonic()
     responder.load()
-    print(f"LLM loaded in {time.monotonic() - started:.1f}s ({responder.model.name}, "
-          f"{_where(responder)})")
+    print(f"LLM ready in {time.monotonic() - started:.1f}s "
+          f"({_name(responder)}{_where(responder)})")
 
     synthesizer = None
     if speak:
