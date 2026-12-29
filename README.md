@@ -253,6 +253,10 @@ Useful options: `--lang de|en`, `--input-device`/`--output-device` (index or nam
 
 ---
 
+`echo` and `chat` take `--events PATH`: one JSON object per line with the robot's state
+(`listening`, `hearing`, `thinking`, `speaking` ...), for a display or an LED ring to follow.
+With `--stdin`, typed lines join the same conversation as spoken ones.
+
 ## Configuration
 
 Every setting is an environment variable, so a deployment can be tuned without touching code.
@@ -271,6 +275,7 @@ CLI flags override them.
 | `VI_TTS_THREADS` | `2` | ONNX Runtime threads for Piper |
 | `VI_LLM_MODEL` | `qwen2.5-0.5b` | Which chat model (see below) |
 | `VI_LLM_THREADS` | `2` | llama.cpp threads |
+| `VI_LLM_URL` | – | Ask a running `llama-server` instead of loading a model |
 | `VI_LLM_GPU_LAYERS` | `0` | Layers on the GPU; `-1` = all. Needs a CUDA build |
 | `VI_LLM_MAX_TOKENS` | `80` | Hard cap on the answer length |
 | `VI_LLM_CONTEXT` | `1024` | Context window (system prompt + history + turn) |
@@ -464,6 +469,13 @@ is for judging quality, not for talking to. Offloading it to a GPU is one flag:
 
 ```bash
 python -m voice_interaction chat --llm-model qwen2.5-7b --gpu-layers -1
+```
+
+**On a Jetson Nano (JetPack 4.6)** there is no such wheel: CUDA 10.2 needs a patched llama.cpp.
+Run that build's `llama-server` and point at it instead of loading a model here:
+
+```bash
+python -m voice_interaction chat --llm-url http://127.0.0.1:8080   # or VI_LLM_URL
 ```
 
 `-1` means "all layers"; a positive number offloads that many and leaves the rest on the CPU,

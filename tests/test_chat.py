@@ -8,6 +8,7 @@ whether the microphone stays muted while the robot talks.
 Run with: pytest
 """
 
+import io
 import json
 import threading
 import types
@@ -225,6 +226,39 @@ def test_chat_speaks_every_sentence_of_the_answer(monkeypatch, no_llm, spoken_ph
     # The first sentence must be audible, not an empty buffer.
     played, rate = audio.wav_to_array(spoken[0])
     assert np.abs(played).max() > 1000
+
+
+@needs_models
+def test_typed_lines_join_the_conversation(monkeypatch, no_llm):
+    monkeypatch.setattr("sys.stdin", io.StringIO("Wer bist du?\n\nUnd sonst?\n"))
+    mic = FakeMicrophone(quiet(4.0, 7))
+    monkeypatch.setattr(audio, "Microphone", lambda **kwargs: mic)
+    spoken = []
+    monkeypatch.setattr(audio, "play_wav", lambda wav_bytes, device=None: spoken.append(wav_bytes))
+
+    ChatApp(lang="de", show_partial=False, typed_input=True).run()
+
+    assert no_llm.asked == ["Wer bist du?", "Und sonst?"]
+    assert len(spoken) == 2 * len(FakeResponder.answer)
+
+
+@needs_models
+def test_events_follow_the_turn(monkeypatch, no_llm, spoken_phrase, tmp_path):
+    """What a display needs: the states in order, the question, every sentence."""
+    mic = FakeMicrophone(np.concatenate([quiet(1.2, 1), spoken_phrase, quiet(2.0, 2)]))
+    monkeypatch.setattr(audio, "Microphone", lambda **kwargs: mic)
+    monkeypatch.setattr(audio, "play_wav", lambda wav_bytes, device=None: None)
+    path = tmp_path / "events.jsonl"
+
+    ChatApp(lang="de", show_partial=False, events=str(path)).run()
+
+    events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert [e["state"] for e in events] == [
+        "loading", "calibrating", "listening", "hearing", "thinking",
+        "speaking", "speaking", "listening",
+    ]
+    assert events[4]["heard"] == no_llm.asked[0]
+    assert [e["answer"] for e in events if "answer" in e] == FakeResponder.answer
 
 
 @needs_models

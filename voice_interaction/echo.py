@@ -5,12 +5,15 @@ endpointer → Vosk → Piper → speaker — and doubles as the hardware smoke
 test for a new robot: if echo works, every piece is wired up correctly."""
 
 import collections
+import queue
 import sys
+import threading
 import time
 
 from . import audio
 from . import config as cfg
 from . import models
+from .events import Events
 from .stt import SpeechRecognizer
 from .tts import Synthesizer
 from .vad import Endpointer, Event
@@ -32,11 +35,16 @@ class EchoApp:
         silence_sec: float = None,
         show_partial: bool = True,
         voice: str = None,
+        events: str = None,
+        typed_input: bool = False,
     ):
         self.language = cfg.get_language(lang)
         self.input_device = input_device
         self.output_device = output_device
         self.show_partial = show_partial
+        self.events = Events(events)
+        self.typed_input = typed_input
+        self._typed = queue.Queue()
         self.recognizer = SpeechRecognizer(lang=self.language.code)
         self.synthesizer = Synthesizer(lang=self.language.code, voice=voice)
         self.endpointer = Endpointer(threshold=threshold, silence_sec=silence_sec)
@@ -68,12 +76,14 @@ class EchoApp:
 
     def _handle_utterance(self, mic, text: str) -> None:
         print(f"  heard   : {text}")
+        self.events.emit("thinking", heard=text)
 
         # The robot must not hear itself: muting around the whole reply is
         # what stops the echo app from echoing its own echo forever.
         mic.mute()
         try:
             for part in self._reply_parts(text):
+                self.events.emit("speaking", answer=part)
                 started = time.monotonic()
                 wav_bytes = self.synthesizer.synthesize(part)
                 synth_sec = time.monotonic() - started
@@ -83,11 +93,21 @@ class EchoApp:
             mic.unmute()
             self.recognizer.reset()
 
+    def _read_typed(self) -> None:
+        for line in sys.stdin:
+            if line.strip():
+                self._typed.put(line.strip())
+
     def run(self) -> int:
+        if self.typed_input:
+            threading.Thread(target=self._read_typed, daemon=True).start()
+        self.events.emit("loading")
         self._load()
 
         with audio.Microphone(device=self.input_device) as mic:
+            self.events.emit("calibrating")
             self._calibrate(mic)
+            self.events.emit("listening")
             print(f"\nReady - speak {self.language.label}. "
                   f"A pause of {self.endpointer.silence_sec:.1f}s ends your turn. "
                   f"Stop with Ctrl+C.\n")
@@ -100,10 +120,17 @@ class EchoApp:
 
                 if event is Event.IDLE:
                     pre_roll.append(chunk)
+                    # Typed lines join the same conversation, between two
+                    # spoken turns rather than in the middle of one.
+                    if not self._typed.empty():
+                        self._handle_utterance(mic, self._typed.get())
+                        pre_roll.clear()
+                        self.events.emit("listening")
                     continue
 
                 if event is Event.SPEECH_START:
                     print("  listening ...")
+                    self.events.emit("hearing")
                     for buffered in pre_roll:
                         self.recognizer.accept(buffered)
                     pre_roll.clear()
@@ -115,10 +142,12 @@ class EchoApp:
                     if partial and partial != last_partial:
                         print(f"  ... {partial}", end="\r", flush=True)
                         last_partial = partial
+                        self.events.emit("hearing", partial=partial)
 
                 if event is Event.TOO_SHORT:
                     self.recognizer.reset()
                     last_partial = ""
+                    self.events.emit("listening")
                     continue
 
                 if event is Event.ENDPOINT:
@@ -128,6 +157,7 @@ class EchoApp:
                         self._handle_utterance(mic, text)
                     else:
                         print("  (nothing understood)")
+                    self.events.emit("listening")
                     print()
 
         return 0

@@ -144,6 +144,8 @@ def cmd_echo(args) -> int:
         threshold=args.threshold,
         silence_sec=args.silence_sec,
         show_partial=not args.no_partial,
+        events=args.events,
+        typed_input=args.stdin,
         voice=args.voice,
     )
 
@@ -158,6 +160,8 @@ def cmd_chat(args) -> int:
         threshold=args.threshold,
         silence_sec=args.silence_sec,
         show_partial=not args.no_partial,
+        events=args.events,
+        typed_input=args.stdin,
         llm_model=args.llm_model,
         max_tokens=args.max_tokens,
         system_prompt=args.system,
@@ -327,6 +331,10 @@ def build_parser() -> argparse.ArgumentParser:
     add_listen_opts(p)
     p.add_argument("--output-device", default=None, help="speaker index or name substring")
     p.add_argument("--no-partial", action="store_true", help="do not print live partial transcripts")
+    p.add_argument("--events", default=None, metavar="PATH",
+                   help="append the robot's state as JSON lines to this file or pipe")
+    p.add_argument("--stdin", action="store_true",
+                   help="also take typed lines from standard input as if they were spoken")
     p.add_argument("--voice", default=None,
                    help="override the language preset's Piper voice, e.g. de_DE-thorsten_emotional-medium")
     p.set_defaults(func=cmd_echo)
@@ -337,6 +345,10 @@ def build_parser() -> argparse.ArgumentParser:
     add_llm_opts(p)
     p.add_argument("--output-device", default=None, help="speaker index or name substring")
     p.add_argument("--no-partial", action="store_true", help="do not print live partial transcripts")
+    p.add_argument("--events", default=None, metavar="PATH",
+                   help="append the robot's state as JSON lines to this file or pipe")
+    p.add_argument("--stdin", action="store_true",
+                   help="also take typed lines from standard input as if they were spoken")
     p.add_argument("--voice", default=None,
                    help="override the language preset's Piper voice, e.g. de_DE-thorsten_emotional-medium")
     p.set_defaults(func=cmd_chat)

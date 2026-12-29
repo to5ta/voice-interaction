@@ -1,0 +1,25 @@
+"""Tell another program what the robot is doing, one JSON object per line.
+
+The console output is for people; a display, a face or an LED ring wants
+states it does not have to parse out of prose. States, in order of a turn:
+loading, calibrating, listening, hearing, thinking, speaking.
+
+`heard` carries the transcript, `partial` the live one, `answer` a sentence
+that is about to be spoken."""
+
+import json
+
+
+class Events:
+    def __init__(self, path: str = None):
+        # Append mode so a plain file, a FIFO and /dev/fd/N all work.
+        self._file = open(path, "a", encoding="utf-8") if path else None
+
+    def emit(self, state: str, **fields) -> None:
+        if self._file is None:
+            return
+        try:
+            self._file.write(json.dumps({"state": state, **fields}, ensure_ascii=False) + "\n")
+            self._file.flush()
+        except OSError:  # the display went away; the conversation goes on
+            self._file = None
