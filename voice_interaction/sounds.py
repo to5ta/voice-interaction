@@ -74,6 +74,8 @@ class Sounds:
         self._thread = None
         self.silent = False  # set while the answer is not played here
         self._muted = False
+        self.on_change = None  # called with (names, loop), also while nothing is played here
+        self._looping = False
 
     @property
     def enabled(self) -> bool:
@@ -83,6 +85,10 @@ class Sounds:
         """Play the named sounds in a row without waiting; with loop=True the
         last one repeats until something else happens."""
         self.hush()
+        if self._samples:
+            self._looping = loop
+            if self.on_change:
+                self.on_change(names, loop)
         if not self.enabled:
             return
         self._hush = threading.Event()
@@ -108,7 +114,14 @@ class Sounds:
         if self._thread:
             self._thread.join()
 
+    def wavs(self) -> dict:
+        return {name: audio.array_to_wav(samples, RATE) for name, samples in self._samples.items()}
+
     def hush(self) -> None:
+        if self._looping:
+            self._looping = False
+            if self.on_change:
+                self.on_change((), False)
         self._hush.set()
         if self._thread:
             self._thread.join()

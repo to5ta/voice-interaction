@@ -28,6 +28,11 @@ class Events:
         message without a state: nothing about the conversation has changed."""
         self._write({"levels": [round(v) for v in values], "threshold": round(threshold)})
 
+    def tone(self, names, loop: bool) -> None:
+        """Which signal tones start now, for a program that plays them too;
+        no names: silence. Like levels, without a state."""
+        self._write({"tone": list(names), "loop": loop})
+
     def emit(self, state: str, **fields) -> None:
         self._write({"state": state, "time": round(time.time(), 3), **fields})
 

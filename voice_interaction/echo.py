@@ -20,7 +20,7 @@ from . import audio
 from . import config as cfg
 from . import models
 from .events import Events
-from .remote import Remote, Turn
+from .remote import Preview, Remote, Turn
 from .sounds import SOUNDS, Sounds
 from .stt import SpeechRecognizer
 from .tts import Synthesizer
@@ -90,11 +90,15 @@ class EchoApp:
         self._interrupted = threading.Event()
         self._mic_off = False  # switched off by hand, unlike the pauses while it speaks
         self._sound_off = threading.Event()
+        self._preview = None  # a recording that is still being made
         self._echo_until = 0.0  # another program is playing an answer until then
         self._cut = _Either(self._interrupted, self._sound_off)
         self._audio_known = threading.Event()  # set once it is clear whether there is any
         self._audio_process = None
         self._loading_failed = threading.Event()
+        if self.remote:
+            self.remote.save_tones(self.sounds.wavs())
+            self.sounds.on_change = self._tell_tone
         self._levels = [] if levels and not self.no_audio else None
         self._in_turn = False
         self._times = {}  # wall clock of each step of the current turn
@@ -178,6 +182,8 @@ class EchoApp:
         announcement = self._cached_speech(cfg.STARTUP_TEXT)
         # Pointless once everything is there.
         if announcement and None not in progress.queue and not self._sound_off.is_set():
+            if self.remote:
+                self.events.emit("loading", audio=self.remote.save(None, announcement))
             audio.play_wav(announcement, device=self.output_device, interrupted=self._sound_off)
         while not self._loading_failed.is_set():
             if progress.empty():
@@ -329,15 +335,23 @@ class EchoApp:
         elif "sound" in request:
             (self._sound_off.clear if request["sound"] else self._sound_off.set)()
             self.sounds.mute(not request["sound"])
+        elif "hear" in request:
+            self._hear(request["hear"])
         elif "echo" in request:
             now = time.monotonic()
             self._echo_until = min(max(self._echo_until, now) + request["echo"], now + 60) if request["echo"] else 0.0
         elif "hold" in request:
+            shown = self._preview and self._preview.partial
+            self._end_preview()
             self._hold_until = time.monotonic() + request["hold"]
+            if shown and not request["hold"]:
+                self.events.emit("listening")  # nothing comes of it
             if request["hold"]:
                 self._give_up_everything()
         elif "stop" not in request:
             turn = Turn(request["turn"], None if request.get("wav") else str(request.get("text", "")))
+            if request.get("wav") and request.get("heard"):
+                turn.preview, self._preview = self._preview, None
             self._turns[turn.name] = turn
             self._typed.put(turn)
         elif request["stop"] is True:
@@ -355,6 +369,23 @@ class EchoApp:
 
     def _held(self) -> bool:
         return time.monotonic() < self._hold_until
+
+    def _tell_tone(self, names, loop) -> None:
+        # After "listening" the microphone is open and would hear it from over there.
+        if "listening" not in names:
+            self.events.tone(names, loop)
+
+    def _hear(self, piece: str) -> None:
+        if self._held():
+            if self._preview is None:
+                self._preview = Preview(self.recognizer.recording(),
+                                        lambda text: self.events.emit("hearing", partial=text))
+            self._preview.hear(piece)
+
+    def _end_preview(self) -> None:
+        if self._preview:
+            self._preview.cancel()
+            self._preview = None
 
     def _echoing(self) -> bool:
         return time.monotonic() < self._echo_until + 0.5 if self._echo_until else False
@@ -411,9 +442,10 @@ class EchoApp:
         try:
             text = turn.text
             if text is None:
-                self.events.emit("hearing", turn=turn.name)
-                text = self.recognizer.transcribe(self.remote.recording(turn),
-                                                  cancelled=lambda: turn.stopped)
+                self.events.emit("hearing", turn=turn.name, partial=turn.preview.partial if turn.preview else "")
+                recording = self.remote.recording(turn)
+                text = turn.preview.text() if turn.preview else ""
+                text = text or self.recognizer.transcribe(recording, cancelled=lambda: turn.stopped)
             if turn.stopped or self._is_stop(text):
                 result = "stopped"
             elif not text:

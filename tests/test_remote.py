@@ -4,6 +4,7 @@ into files instead of the robot's own speaker.
 Run with: pytest
 """
 
+import base64
 import io
 import json
 import queue
@@ -345,3 +346,35 @@ def test_a_switched_off_microphone_hears_nothing_but_shows_it(monkeypatch, no_ll
         assert all(e["threshold"] >= 150 for e in events if "levels" in e)
     assert len(no_llm.asked) == 1, "only the first run may reach the model"
     assert max(levels[False]) > 1000 and set(levels[True]) == {0}
+
+
+@needs_models
+def test_words_appear_while_the_recording_is_still_being_made(robot, spoken_phrase):
+    samples = spoken_phrase.tobytes() if hasattr(spoken_phrase, "tobytes") else spoken_phrase
+    app = robot.app
+    app._remote_request({"hold": 20})
+    step, seen = 6400, []
+    app.events.emit = lambda state, _emit=app.events.emit, **fields: (seen.append((state, fields)), _emit(state, **fields))
+    for start in range(0, len(samples), step):
+        app._remote_request(Remote.parse(json.dumps({"hear": base64.b64encode(samples[start:start + step]).decode()})))
+    preview = app._preview
+    text = preview.text()
+    partials = [fields["partial"] for state, fields in seen if state == "hearing" and fields.get("partial")]
+    assert len(partials) >= 2 and len(partials[0]) < len(partials[-1])
+    assert set(partials[-1].split()) & set(text.split())
+    app._remote_request({"hold": 0})  # given up: no words stay on the display
+    assert app._preview is None and seen[-1][0] == "listening"
+
+
+def test_signal_tones_are_reported_even_when_silent_here(monkeypatch, no_llm, tmp_path):  # noqa: F811
+    monkeypatch.setattr(cfg, "SOUND_VOLUME", 0.2)
+    path = tmp_path / "events.jsonl"
+    app = ChatApp(lang="de", remote=str(tmp_path), events=str(path))
+    app.sounds.silent = True  # the answer is for the other program
+    app.sounds.start("heard", "thinking", loop=True)
+    app.sounds.hush()
+    app.sounds.hush()
+    app.sounds.start("listening")
+    events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert [(e["tone"], e["loop"]) for e in events] == [(["heard", "thinking"], True), ([], False)]
+    assert audio.wav_to_array((tmp_path / "tone-thinking.wav").read_bytes())[0].size

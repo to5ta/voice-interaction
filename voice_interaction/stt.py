@@ -57,16 +57,17 @@ class SpeechRecognizer:
     def transcribe(self, pcm: bytes, cancelled=lambda: False) -> str:
         """A finished recording, beside the live recognizer on the same model."""
         assert self._model is not None, "call load() first"
-        recognizer = vosk.KaldiRecognizer(self._model, self.sample_rate)
-        parts = []
+        recording = self.recording()
         step = cfg.BLOCK_SIZE * 4 * 2
         for start in range(0, len(pcm), step):
             if cancelled():
                 return ""
-            if recognizer.AcceptWaveform(pcm[start:start + step]):
-                parts.append(json.loads(recognizer.Result()).get("text", ""))
-        parts.append(json.loads(recognizer.FinalResult()).get("text", ""))
-        return " ".join(part for part in parts if part)
+            recording.add(pcm[start:start + step])
+        return recording.text()
+
+    def recording(self) -> "Recording":
+        assert self._model is not None, "call load() first"
+        return Recording(self._model, self.sample_rate)
 
     def keyword_spotter(self, words, decoys=()) -> "KeywordSpotter":
         assert self._model is not None, "call load() first"
@@ -77,6 +78,28 @@ class SpeechRecognizer:
         voice cannot bleed into the next utterance."""
         assert self._recognizer is not None, "call load() first"
         self._recognizer.Reset()
+
+
+class Recording:
+    """Recognizes a recording that arrives in pieces, sharing the loaded model."""
+
+    def __init__(self, model, sample_rate: int):
+        self._recognizer = vosk.KaldiRecognizer(model, sample_rate)
+        self._parts = []
+
+    def add(self, pcm: bytes) -> str:
+        """Take the next piece and return everything understood so far."""
+        if self._recognizer.AcceptWaveform(pcm):
+            self._parts.append(json.loads(self._recognizer.Result()).get("text", ""))
+            return self._joined()
+        return self._joined(json.loads(self._recognizer.PartialResult()).get("partial", ""))
+
+    def text(self) -> str:
+        self._parts.append(json.loads(self._recognizer.FinalResult()).get("text", ""))
+        return self._joined()
+
+    def _joined(self, partial: str = "") -> str:
+        return " ".join(part for part in [*self._parts, partial] if part)
 
 
 class KeywordSpotter:
