@@ -6,6 +6,7 @@ devices can be named by substring rather than by index."""
 
 import io
 import queue
+import time
 import wave
 from typing import Iterator, Optional, Union
 
@@ -93,6 +94,30 @@ class Microphone:
             return self._queue.get(timeout=timeout)
         except queue.Empty:
             return None
+
+    def chunks(self) -> Iterator[bytes]:
+        while True:
+            yield self.read()
+
+
+class NoMicrophone:
+    """Silence at the pace of a real microphone, for a robot without a headset
+    that is only talked to through another program."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def mute(self) -> None:
+        pass
+
+    unmute = drain = mute
+
+    def read(self, timeout: float = None) -> bytes:
+        time.sleep(cfg.BLOCK_SIZE / cfg.SAMPLE_RATE)
+        return bytes(cfg.BLOCK_SIZE * 2)
 
     def chunks(self) -> Iterator[bytes]:
         while True:

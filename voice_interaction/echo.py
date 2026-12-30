@@ -17,6 +17,7 @@ from . import audio
 from . import config as cfg
 from . import models
 from .events import Events
+from .remote import Remote, Turn
 from .sounds import Sounds
 from .stt import SpeechRecognizer
 from .tts import Synthesizer
@@ -50,6 +51,8 @@ class EchoApp:
         typed_input: bool = False,
         greeting: str = None,
         stop_words: str = None,
+        remote: str = None,
+        no_audio: bool = False,
     ):
         self.language = cfg.get_language(lang)
         self.input_device = input_device
@@ -57,8 +60,12 @@ class EchoApp:
         self.show_partial = show_partial
         self.events = Events(events)
         self.typed_input = typed_input
-        self.sounds = Sounds(cfg.SOUND_VOLUME, device=output_device)
+        self.no_audio = no_audio or cfg.NO_AUDIO
+        self.sounds = Sounds(0 if self.no_audio else cfg.SOUND_VOLUME, device=output_device)
         self._typed = queue.Queue()
+        self.remote = Remote(remote) if remote else None
+        self._turns = {}  # remote turns that are waiting or running, by name
+        self._turn = None  # the remote turn being answered right now
         self.greeting = greeting or cfg.GREETING
         words = (stop_words or cfg.STOP_WORDS or "").lower().replace(",", " ")
         self.stop_words = set(words.split())
@@ -86,7 +93,8 @@ class EchoApp:
         tone for every part that is done."""
         started = time.monotonic()
         steps = self._load_steps()
-        self.events.emit("loading", missing=sorted(steps), parts=self._parts())
+        self.events.emit("loading", missing=sorted(steps), parts=self._parts(),
+                         microphone=not self.no_audio)
         self.sounds.start("boot")
         try:
             self._run_steps(steps, started)
@@ -101,10 +109,10 @@ class EchoApp:
             running = {pool.submit(load): name for name, load in steps.items()}
             announcement = self._cached_speech(cfg.STARTUP_TEXT)
             while running:
-                if announcement:
+                if announcement and not self.no_audio:
                     self.sounds.wait()  # let the boot tone finish
                     audio.play_wav(announcement, device=self.output_device)
-                    announcement = None
+                announcement = None
                 self.sounds.start("waiting", loop=True)
                 done, _ = concurrent.futures.wait(
                     running, return_when=concurrent.futures.FIRST_COMPLETED)
@@ -145,6 +153,9 @@ class EchoApp:
         return wav_bytes
 
     def _calibrate(self, mic) -> None:
+        if self.no_audio:
+            self.endpointer.threshold = float("inf")
+            return
         if self.endpointer.threshold is not None:
             print(f"Threshold: {self.endpointer.threshold:.0f} (fixed)")
             return
@@ -182,10 +193,12 @@ class EchoApp:
         # what stops the echo app from echoing its own echo forever. With stop
         # words the mic stays open, but only the stop listener gets the audio.
         self._interrupted.clear()
+        if self._turn and self._turn.stopped:  # while it was being recognized
+            self._interrupted.set()
         self.sounds.start("heard", "thinking", loop=True)
         done = threading.Event()
         watcher = None
-        if self.stop_words:
+        if self.stop_words and not self.no_audio:
             mic.drain()
             watcher = threading.Thread(target=self._watch_for_stop, args=(mic, done), daemon=True)
             watcher.start()
@@ -214,10 +227,64 @@ class EchoApp:
     def _read_typed(self) -> None:
         for line in sys.stdin:
             text = line.strip()
-            if text and self._in_turn and self._is_stop(text):
+            request = self.remote.parse(text) if self.remote else None
+            if request:
+                self._remote_request(request)
+            elif text and self._in_turn and self._is_stop(text):
                 self._interrupted.set()
             elif text:
                 self._typed.put(text)
+
+    def _remote_request(self, request: dict) -> None:
+        if "stop" not in request:
+            turn = Turn(request["turn"], None if request.get("wav") else str(request.get("text", "")))
+            self._turns[turn.name] = turn
+            self._typed.put(turn)
+        elif request["stop"] is True:
+            turn = self._turn
+            if turn:
+                turn.stopped = True
+            if turn or self._in_turn:
+                self._interrupted.set()
+        else:
+            turn = self._turns.get(str(request["stop"]))
+            if turn:
+                turn.stopped = True
+                if self._turn is turn:
+                    self._interrupted.set()
+
+    def _handle_remote(self, mic, turn: Turn) -> None:
+        """Same as a spoken turn, but the robot's own speaker stays silent."""
+        self._times = {}
+        self._interrupted.clear()
+        self._turn = turn
+        self.sounds.silent = True
+        result = "answered"
+        try:
+            text = turn.text
+            if text is None:
+                self.events.emit("hearing", turn=turn.name)
+                text = self.recognizer.transcribe(self.remote.recording(turn),
+                                                  cancelled=lambda: turn.stopped)
+            if turn.stopped or self._is_stop(text):
+                result = "stopped"
+            elif not text:
+                result = "not_understood"
+            else:
+                self._handle_utterance(mic, text, turn.received)
+                if self._interrupted.is_set():
+                    result = "stopped"
+                elif not turn.sentences:  # e.g. the model could not be reached
+                    result = "failed"
+        except Exception as exc:  # a bad request must not end the conversation
+            print(f"  remote  : failed: {exc}")
+            result = "failed"
+        finally:
+            self._turn = None
+            self._turns.pop(turn.name, None)
+            self.sounds.silent = False
+        latency = {"latency": self._latency()} if "sound" in self._times else {}
+        self.events.emit("listening", turn=turn.name, result=result, **latency)
 
     def _is_stop(self, text: str) -> bool:
         words = [w.strip(".,!?") for w in text.lower().split()]
@@ -243,7 +310,12 @@ class EchoApp:
         self.sounds.hush()
         if self._in_turn:
             self._times.setdefault("sound", time.time())
-        if self.stop_words:
+        if self._turn:
+            self.events.emit("speaking", turn=self._turn.name,
+                             audio=self.remote.save(self._turn, wav_bytes))
+        elif self.no_audio:
+            pass
+        elif self.stop_words or self.remote:
             audio.play_wav(wav_bytes, device=self.output_device, interrupted=self._interrupted)
         else:
             audio.play_wav(wav_bytes, device=self.output_device)
@@ -273,11 +345,11 @@ class EchoApp:
             threading.Thread(target=self._read_typed, daemon=True).start()
         self._load()
 
-        with audio.Microphone(device=self.input_device) as mic:
+        with audio.NoMicrophone() if self.no_audio else audio.Microphone(device=self.input_device) as mic:
             self.events.emit("calibrating")
             self._calibrate(mic)
             self._signal(mic, "ready")
-            if self.greeting:
+            if self.greeting and not self.no_audio:
                 self._greet(mic)
             self._your_turn(mic)
             print(f"\nReady - speak {self.language.label}. "
@@ -295,9 +367,13 @@ class EchoApp:
                     # Typed lines join the same conversation, between two
                     # spoken turns rather than in the middle of one.
                     if not self._typed.empty():
-                        self._handle_utterance(mic, self._typed.get())
+                        typed = self._typed.get()
+                        if isinstance(typed, Turn):
+                            self._handle_remote(mic, typed)
+                        else:
+                            self._handle_utterance(mic, typed)
+                            self._your_turn(mic)
                         pre_roll.clear()
-                        self._your_turn(mic)
                     continue
 
                 if event is Event.SPEECH_START:

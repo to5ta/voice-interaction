@@ -257,6 +257,12 @@ Useful options: `--lang de|en`, `--input-device`/`--output-device` (index or nam
 (`listening`, `hearing`, `thinking`, `speaking` ...), for a display or an LED ring to follow.
 With `--stdin`, typed lines join the same conversation as spoken ones.
 
+With `--stdin --events PATH --remote DIR`, another program such as a web page can take part: it
+sends questions as JSON lines (typed, or a recording in `DIR`) and gets every sentence of the answer
+as a WAV file. It shares the loaded models, one conversation runs at a time, and the answer is not
+played on the robot's own speaker. The protocol is described in `voice_interaction/remote.py`.
+`--no-audio` runs without any microphone or speaker.
+
 `--greeting "Hallo!"` is spoken once everything is loaded. `--stop-words stopp,stop` lets you cut
 the robot off mid-answer. The microphone then stays open while it talks, so use a headset or an
 echo-cancelling microphone. Similar-sounding words can trigger it; for anything that moves, it is
@@ -273,6 +279,7 @@ CLI flags override them.
 | `VI_MODELS_DIR` | `models` | Where models live |
 | `VI_INPUT_DEVICE` | system default | Mic index or name substring |
 | `VI_OUTPUT_DEVICE` | system default | Speaker index or name substring |
+| `VI_NO_AUDIO` | – | `1` runs without microphone and speaker |
 | `VI_SILENCE_SEC` | `0.8` | Pause that ends an utterance |
 | `VI_SILENCE_THRESHOLD` | measured at startup | RMS speech threshold (0–32767) |
 | `VI_MIN_SPEECH_SEC` | `0.3` | Shorter sounds are discarded as noise |
@@ -559,6 +566,8 @@ Twenty-one tests, none of which need a microphone, a speaker, or llama-cpp-pytho
 - `tests/test_echo_pipeline.py` — the whole echo loop against a simulated microphone: synthesized
   speech goes in, the transcript and a spoken response come out, and the mic is verified to be
   muted during playback. Skips automatically if the models are not downloaded.
+- `tests/test_remote.py` — questions from another program: a recording goes in, WAV files come out,
+  nothing is played on the robot, and stopping works before and during the answer.
 - `tests/test_chat.py` — where sentences are cut out of a token stream (decimals and "z.B." must
   not end one), what the model is told about earlier turns, that an interrupted answer leaves no
   half-turn in the history, and that a model which throws does not take the robot down with it.

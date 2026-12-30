@@ -1,0 +1,71 @@
+"""Turns that come from another program instead of the microphone.
+
+A front end, such as a web page, shares the running process this way: nothing is
+loaded twice, and because its questions wait in the same queue as typed lines,
+two conversations cannot mix. The other program starts this one with
+`--stdin --events PATH --remote DIR` and writes one JSON object per line:
+
+    {"turn": "a1", "text": "Who are you?"}   a typed question
+    {"turn": "a1", "wav": true}              a spoken one, in DIR/a1.wav (16 kHz, mono, 16 bit)
+    {"stop": "a1"}                           give up that turn, waiting or running
+    {"stop": true}                           silence whatever is being said
+
+The answer is not played here. Every sentence becomes a file in DIR, announced by
+an event with `turn` and `audio` (the file name). The last event of a turn has
+`turn` and `result`: answered, stopped, not_understood or failed."""
+
+import json
+import re
+import time
+import wave
+from pathlib import Path
+
+from . import config as cfg
+
+
+class Turn:
+    def __init__(self, name: str, text: str = None):
+        self.name = name
+        self.text = text  # None: spoken, still to be recognized
+        self.received = time.time()
+        self.stopped = False
+        self.sentences = 0
+
+
+class Remote:
+    def __init__(self, folder: str):
+        self.folder = Path(folder)
+
+    @staticmethod
+    def parse(line: str):
+        """The request in a line, or None for an ordinary typed line."""
+        try:
+            request = json.loads(line)
+        except ValueError:
+            return None
+        if not isinstance(request, dict):
+            return None
+        if "stop" in request:
+            return request
+        # The name becomes a file name, so it must not be able to be a path.
+        if re.fullmatch(r"[A-Za-z0-9]{1,64}", str(request.get("turn", ""))):
+            return request
+        return None
+
+    def recording(self, turn: Turn) -> bytes:
+        """The samples of a spoken question; the file is used up by this."""
+        path = self.folder / f"{turn.name}.wav"
+        try:
+            with wave.open(str(path), "rb") as wav_file:
+                found = (wav_file.getframerate(), wav_file.getnchannels(), wav_file.getsampwidth())
+                if found != (cfg.SAMPLE_RATE, 1, 2):
+                    raise ValueError(f"expected {cfg.SAMPLE_RATE} Hz, mono, 16 bit, got {found}")
+                return wav_file.readframes(wav_file.getnframes())
+        finally:
+            path.unlink(missing_ok=True)
+
+    def save(self, turn: Turn, wav_bytes: bytes) -> str:
+        turn.sentences += 1
+        name = f"{turn.name}-{turn.sentences}.wav"
+        (self.folder / name).write_bytes(wav_bytes)
+        return name

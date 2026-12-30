@@ -148,6 +148,8 @@ def cmd_echo(args) -> int:
         typed_input=args.stdin,
         greeting=args.greeting,
         stop_words=args.stop_words,
+        remote=args.remote,
+        no_audio=args.no_audio,
         voice=args.voice,
     )
 
@@ -166,6 +168,8 @@ def cmd_chat(args) -> int:
         typed_input=args.stdin,
         greeting=args.greeting,
         stop_words=args.stop_words,
+        remote=args.remote,
+        no_audio=args.no_audio,
         llm_model=args.llm_model,
         max_tokens=args.max_tokens,
         system_prompt=args.system,
@@ -339,6 +343,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="append the robot's state as JSON lines to this file or pipe")
     p.add_argument("--stdin", action="store_true",
                    help="also take typed lines from standard input as if they were spoken")
+    p.add_argument("--remote", default=None, metavar="DIR",
+                   help="with --stdin: also take questions from another program as JSON lines and "
+                        "leave the spoken answers in this directory, see remote.py")
+    p.add_argument("--no-audio", action="store_true",
+                   help="run without microphone and speaker, for --stdin and --remote")
     p.add_argument("--greeting", default=None, metavar="TEXT",
                    help="say this once everything is loaded")
     p.add_argument("--stop-words", default=None, metavar="WORDS",
@@ -358,6 +367,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="append the robot's state as JSON lines to this file or pipe")
     p.add_argument("--stdin", action="store_true",
                    help="also take typed lines from standard input as if they were spoken")
+    p.add_argument("--remote", default=None, metavar="DIR",
+                   help="with --stdin: also take questions from another program as JSON lines and "
+                        "leave the spoken answers in this directory, see remote.py")
+    p.add_argument("--no-audio", action="store_true",
+                   help="run without microphone and speaker, for --stdin and --remote")
     p.add_argument("--greeting", default=None, metavar="TEXT",
                    help="say this once everything is loaded")
     p.add_argument("--stop-words", default=None, metavar="WORDS",

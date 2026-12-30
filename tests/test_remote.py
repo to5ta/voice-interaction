@@ -1,0 +1,184 @@
+"""Questions from another program: same loop and models, but the sound goes
+into files instead of the robot's own speaker.
+
+Run with: pytest
+"""
+
+import json
+import queue
+import threading
+
+import numpy as np
+import pytest
+
+from voice_interaction import audio
+from voice_interaction import chat as chat_module
+from voice_interaction import config as cfg
+from voice_interaction.chat import ChatApp
+from voice_interaction.remote import Remote
+from voice_interaction.stt import SpeechRecognizer
+
+from conftest import needs_models, quiet, to_mic_rate
+from test_chat import FakeResponder
+
+
+@pytest.mark.parametrize("line", ["Wer bist du?", "{kaputt", "[1]", "{}", '{"turn": "../x"}', '{"turn": ""}'])
+def test_other_lines_are_not_requests(line):
+    assert Remote.parse(line) is None
+
+
+class Ended(Exception):
+    pass
+
+
+class Robot:
+    """A running ChatApp without audio devices, driven through its protocol."""
+
+    def __init__(self, monkeypatch, tmp_path):
+        self.lines = queue.Queue()
+        self.folder = tmp_path
+        self.responder = FakeResponder()
+        self.responder.cancel = lambda: None
+        monkeypatch.setattr(chat_module, "Responder", lambda **kwargs: self.responder)
+        monkeypatch.setattr(chat_module.models, "require_llm", lambda name=None: None)
+        monkeypatch.setattr("sys.stdin", iter(self.lines.get, None))
+        self.played = []
+        monkeypatch.setattr(audio, "play_wav", lambda *args, **kwargs: self.played.append(args))
+        monkeypatch.setattr(audio, "play_samples", lambda *args, **kwargs: self.played.append(args))
+        self.app = ChatApp(lang="de", typed_input=True, remote=str(tmp_path), no_audio=True,
+                           stop_words="stopp", greeting="Hallo!")
+        self.events = queue.Queue()
+        self.app.events.emit = self._emit
+        self.closing = False
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+        self.until("listening")
+
+    def _emit(self, state, **fields):
+        if self.closing:
+            raise Ended
+        self.events.put({"state": state, **fields})
+
+    def _run(self):
+        try:
+            self.app.run()
+        except Ended:
+            pass
+
+    def send(self, **request):
+        self.lines.put(json.dumps(request) + "\n")
+
+    def until(self, state=None, **fields):
+        """All events up to the first one that matches."""
+        seen = []
+        while True:
+            seen.append(self.events.get(timeout=30))
+            if state in (None, seen[-1]["state"]) and all(seen[-1].get(k) == v for k, v in fields.items()):
+                return seen
+
+    def turn(self, name):
+        events = []
+        while not events or events[-1].get("turn") != name or "result" not in events[-1]:
+            events += self.until("listening")
+        return events
+
+    def close(self):
+        self.closing = True
+        self.lines.put("ende\n")
+        self.lines.put(None)
+        self.thread.join(timeout=30)
+
+
+@pytest.fixture
+def robot(monkeypatch, tmp_path):
+    robot = Robot(monkeypatch, tmp_path)
+    yield robot
+    robot.close()
+
+
+@needs_models
+def test_a_recording_goes_in_and_understandable_files_come_out(robot, spoken_phrase):
+    (robot.folder / "a1.wav").write_bytes(audio.array_to_wav(spoken_phrase, cfg.SAMPLE_RATE))
+    robot.send(turn="a1", wav=True)
+    events = robot.turn("a1")
+
+    assert events[-1]["result"] == "answered"
+    assert events[-1]["latency"]["recognized"] <= events[-1]["latency"]["sound"]
+    assert "roboter" in robot.responder.asked[0]
+    files = [e["audio"] for e in events if "audio" in e]
+    assert files == ["a1-1.wav", "a1-2.wav"]
+    assert not (robot.folder / "a1.wav").exists(), "the recording must not be kept"
+    assert robot.played == [], "the robot itself stays silent"
+
+    recognizer = SpeechRecognizer(lang="de")
+    recognizer.load()
+    samples, rate = audio.wav_to_array((robot.folder / files[0]).read_bytes())
+    assert "geht es gut" in recognizer.transcribe(to_mic_rate(samples, rate).tobytes())
+
+
+@needs_models
+def test_typed_remote_and_local_lines_are_answered_in_order(robot):
+    robot.send(turn="a1", text="Wer bist du?")
+    robot.lines.put("Von der Tastatur\n")
+    robot.send(turn="a2", text="Und sonst?")
+    robot.turn("a2")
+    assert robot.responder.asked == ["Wer bist du?", "Von der Tastatur", "Und sonst?"]
+
+
+@needs_models
+def test_silence_and_broken_recordings_do_not_end_the_conversation(robot):
+    (robot.folder / "a1.wav").write_bytes(audio.array_to_wav(quiet(1.0), cfg.SAMPLE_RATE))
+    robot.send(turn="a1", wav=True)
+    assert robot.turn("a1")[-1]["result"] == "not_understood"
+    (robot.folder / "a2.wav").write_bytes(b"no wav at all")
+    robot.send(turn="a2", wav=True)
+    assert robot.turn("a2")[-1]["result"] == "failed"
+    (robot.folder / "a3.wav").write_bytes(audio.array_to_wav(np.zeros(8000, np.int16), 8000))
+    robot.send(turn="a3", wav=True)
+    assert robot.turn("a3")[-1]["result"] == "failed"
+    robot.send(turn="a4", text="Wer bist du?")
+    assert robot.turn("a4")[-1]["result"] == "answered"
+
+
+@needs_models
+@pytest.mark.parametrize("stop", ["a1", True])
+def test_stop_ends_the_running_answer(robot, stop):
+    def stream(text):
+        yield "Erster Satz."
+        robot.send(stop=stop)
+        assert robot.app._interrupted.wait(timeout=10)
+        yield "Zweiter Satz."
+
+    robot.responder.stream = stream
+    robot.send(turn="a1", text="Wer bist du?")
+    events = robot.turn("a1")
+    assert events[-1]["result"] == "stopped"
+    assert "Zweiter Satz." not in [e.get("answer") for e in events]
+
+
+@needs_models
+def test_stop_reaches_a_waiting_turn_but_no_other(robot):
+    def stream(text):
+        robot.responder.asked.append(text)
+        robot.send(turn="a2", text="Zweite Frage")
+        robot.send(stop="a2")
+        while not (robot.app._turns.get("a2") and robot.app._turns["a2"].stopped):
+            threading.Event().wait(0.01)
+        yield "Fertig."
+
+    robot.responder.stream = stream
+    robot.send(turn="a1", text="Erste Frage")
+    assert robot.turn("a1")[-1]["result"] == "answered"
+    assert robot.turn("a2")[-1]["result"] == "stopped"
+    assert robot.responder.asked == ["Erste Frage"]
+
+
+@needs_models
+def test_a_model_that_fails_is_reported(robot):
+    def stream(text):
+        raise RuntimeError("no server")
+        yield  # pragma: no cover - makes this a generator
+
+    robot.responder.stream = stream
+    robot.send(turn="a1", text="Wer bist du?")
+    assert robot.turn("a1")[-1]["result"] == "failed"

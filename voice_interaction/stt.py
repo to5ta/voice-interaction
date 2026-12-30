@@ -54,6 +54,20 @@ class SpeechRecognizer:
         assert self._recognizer is not None, "call load() first"
         return json.loads(self._recognizer.FinalResult()).get("text", "").strip()
 
+    def transcribe(self, pcm: bytes, cancelled=lambda: False) -> str:
+        """A finished recording, beside the live recognizer on the same model."""
+        assert self._model is not None, "call load() first"
+        recognizer = vosk.KaldiRecognizer(self._model, self.sample_rate)
+        parts = []
+        step = cfg.BLOCK_SIZE * 4 * 2
+        for start in range(0, len(pcm), step):
+            if cancelled():
+                return ""
+            if recognizer.AcceptWaveform(pcm[start:start + step]):
+                parts.append(json.loads(recognizer.Result()).get("text", ""))
+        parts.append(json.loads(recognizer.FinalResult()).get("text", ""))
+        return " ".join(part for part in parts if part)
+
     def keyword_spotter(self, words, decoys=()) -> "KeywordSpotter":
         assert self._model is not None, "call load() first"
         return KeywordSpotter(self._model, self.sample_rate, words, decoys)

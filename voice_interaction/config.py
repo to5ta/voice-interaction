@@ -102,6 +102,9 @@ BLOCK_SIZE = 1024
 INPUT_DEVICE = os.environ.get("VI_INPUT_DEVICE") or None
 OUTPUT_DEVICE = os.environ.get("VI_OUTPUT_DEVICE") or None
 
+# Run without microphone and speaker; useful together with --remote or --stdin.
+NO_AUDIO = os.environ.get("VI_NO_AUDIO") == "1"
+
 # Thread caps. The Nano has 4 cores and must also run the robot's own logic,
 # so no engine gets to claim all of them — and in `chat` two of them do run at
 # once, because the next sentence is generated while the current one is spoken.

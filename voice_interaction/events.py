@@ -5,9 +5,11 @@ states it does not have to parse out of prose. States, in order of a turn:
 loading, calibrating, listening, hearing, thinking, speaking.
 
 `heard` carries the transcript, `partial` the live one, `answer` a sentence
-that is about to be spoken, `missing` what is still loading. The first event also has `parts`: engine,
-version and model of everything involved. `time` is the wall
-clock in seconds, so latencies can be read off the log."""
+that is about to be spoken, `missing` what is still loading. The first event
+also has `parts`: engine, version and model of everything involved, and
+`microphone`: whether there is one. `turn`, `audio` and `result` belong to
+questions from another program, see remote.py. `time` is the wall clock in
+seconds, so latencies can be read off the log."""
 
 import json
 import time

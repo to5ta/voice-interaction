@@ -54,16 +54,17 @@ class Sounds:
         self._samples = {name: render(name, volume) for name in SOUNDS} if volume > 0 else {}
         self._hush = threading.Event()
         self._thread = None
+        self.silent = False  # set while the answer is not played here
 
     @property
     def enabled(self) -> bool:
-        return bool(self._samples)
+        return bool(self._samples) and not self.silent
 
     def start(self, *names: str, loop: bool = False) -> None:
         """Play the named sounds in a row without waiting; with loop=True the
         last one repeats until something else happens."""
         self.hush()
-        if not self._samples:
+        if not self.enabled:
             return
         self._hush = threading.Event()
         self._thread = threading.Thread(
