@@ -9,6 +9,9 @@ two conversations cannot mix. The other program starts this one with
     {"turn": "a1", "wav": true}              a spoken one, in DIR/a1.wav (16 kHz, mono, 16 bit)
     {"stop": "a1"}                           give up that turn, waiting or running
     {"stop": true}                           silence whatever is being said
+    {"hold": 20}                             ignore the microphone for up to 20 s, because
+                                             somebody is speaking into the other program;
+                                             ends with its next turn or with {"hold": 0}
 
 The answer is not played here. Every sentence becomes a file in DIR, announced by
 an event with `turn` and `audio` (the file name). The last event of a turn has
@@ -21,6 +24,9 @@ import wave
 from pathlib import Path
 
 from . import config as cfg
+
+
+MAX_HOLD_SEC = 30  # a front end that vanished must not leave the robot deaf
 
 
 class Turn:
@@ -47,6 +53,10 @@ class Remote:
             return None
         if "stop" in request:
             return request
+        if "hold" in request:
+            seconds = request["hold"]
+            valid = isinstance(seconds, (int, float)) and 0 <= seconds <= MAX_HOLD_SEC
+            return request if valid else None
         # The name becomes a file name, so it must not be able to be a path.
         if re.fullmatch(r"[A-Za-z0-9]{1,64}", str(request.get("turn", ""))):
             return request

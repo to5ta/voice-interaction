@@ -205,3 +205,49 @@ def test_the_headset_hears_nothing_of_a_remote_answer(monkeypatch, no_llm, tmp_p
     assert [name for name, _ in during].count("play_wav") == len(FakeResponder.answer), "only the local answer"
     events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     assert [e["audio"] for e in events if "audio" in e] == ["a1-1.wav", "a1-2.wav"]
+
+
+@pytest.mark.parametrize("seconds", [-1, 31, "5", None])
+def test_a_hold_is_limited(seconds):
+    assert Remote.parse(json.dumps({"hold": seconds})) is None
+
+
+def test_the_microphone_is_ignored_while_the_other_program_records(monkeypatch):
+    """Also a sentence that has begun is dropped, and afterwards it hears again."""
+    monkeypatch.setattr(chat_module.models, "require_llm", lambda name=None: None)
+    monkeypatch.setattr(chat_module, "Responder", lambda **kwargs: FakeResponder())
+    app = ChatApp(lang="de", threshold=500, remote="unused", stop_words=None)
+    loud, silent = (np.full(cfg.BLOCK_SIZE, level, np.int16).tobytes() for level in (8000, 0))
+    states, heard, marks = [], [], {}
+
+    class Recognizer:
+        accept = staticmethod(heard.append)
+        partial_text = staticmethod(lambda: "")
+        final_text = staticmethod(lambda: "hallo")
+        reset = staticmethod(heard.clear)
+
+    class Mic(FakeMicrophone):
+        def chunks(self):
+            yield from [loud] * 10
+            marks["before"] = list(states)
+            app._remote_request({"hold": 20})
+            yield from [loud] * 30 + [silent] * 60
+            marks["held"], marks["kept"] = list(states), len(heard)
+            app._remote_request({"hold": 0})
+            yield from [loud] * 20 + [silent] * 60
+
+    utterances = []
+    app.recognizer = Recognizer
+    app.events.emit = lambda state, **fields: states.append(state)
+    monkeypatch.setattr(app, "_load", lambda: None)
+    monkeypatch.setattr(app, "_calibrate", lambda mic: None)
+    monkeypatch.setattr(app, "_signal", lambda *args: None)
+    monkeypatch.setattr(app, "_your_turn", lambda mic: None)
+    monkeypatch.setattr(app, "_handle_utterance", lambda mic, text, spoken=None: utterances.append(text))
+    monkeypatch.setattr(audio, "Microphone", lambda device=None: Mic([]))
+    app.run()
+
+    assert marks["before"][-1] == "hearing"
+    assert marks["held"][len(marks["before"]):] == ["listening"]
+    assert marks["kept"] == 0
+    assert utterances == ["hallo"]

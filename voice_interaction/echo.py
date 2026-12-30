@@ -66,6 +66,7 @@ class EchoApp:
         self.remote = Remote(remote) if remote else None
         self._turns = {}  # remote turns that are waiting or running, by name
         self._turn = None  # the remote turn being answered right now
+        self._hold_until = 0.0  # the microphone is ignored until then, see remote.py
         self.greeting = greeting or cfg.GREETING
         words = (stop_words or cfg.STOP_WORDS or "").lower().replace(",", " ")
         self.stop_words = set(words.split())
@@ -236,7 +237,9 @@ class EchoApp:
                 self._typed.put(text)
 
     def _remote_request(self, request: dict) -> None:
-        if "stop" not in request:
+        if "hold" in request:
+            self._hold_until = time.monotonic() + request["hold"]
+        elif "stop" not in request:
             turn = Turn(request["turn"], None if request.get("wav") else str(request.get("text", "")))
             self._turns[turn.name] = turn
             self._typed.put(turn)
@@ -358,9 +361,22 @@ class EchoApp:
 
             pre_roll = collections.deque(maxlen=PRE_ROLL_BLOCKS)
             last_partial = ""
+            hearing = False
 
             for chunk in mic.chunks():
-                event = self.endpointer.update(chunk)
+                if time.monotonic() < self._hold_until:
+                    # Somebody speaks into the other program: drop what the
+                    # microphone hears, even a sentence that has already begun.
+                    self.endpointer.reset()
+                    pre_roll.clear()
+                    if hearing:
+                        hearing = False
+                        self.recognizer.reset()
+                        last_partial = ""
+                        self.events.emit("listening")
+                    event = Event.IDLE
+                else:
+                    event = self.endpointer.update(chunk)
 
                 if event is Event.IDLE:
                     pre_roll.append(chunk)
@@ -369,6 +385,7 @@ class EchoApp:
                     if not self._typed.empty():
                         typed = self._typed.get()
                         if isinstance(typed, Turn):
+                            self._hold_until = 0.0
                             self._handle_remote(mic, typed)
                         else:
                             self._handle_utterance(mic, typed)
@@ -378,6 +395,7 @@ class EchoApp:
 
                 if event is Event.SPEECH_START:
                     print("  listening ...")
+                    hearing = True
                     self.events.emit("hearing")
                     for buffered in pre_roll:
                         self.recognizer.accept(buffered)
@@ -391,6 +409,9 @@ class EchoApp:
                         print(f"  ... {partial}", end="\r", flush=True)
                         last_partial = partial
                         self.events.emit("hearing", partial=partial)
+
+                if event in (Event.TOO_SHORT, Event.ENDPOINT):
+                    hearing = False
 
                 if event is Event.TOO_SHORT:
                     self.recognizer.reset()
