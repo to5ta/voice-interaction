@@ -16,9 +16,14 @@ two conversations cannot mix. The other program starts this one with
     {"mic": false}, {"sound": false}         switch the robot's own microphone or speaker off,
                                              or on again with true; works without --remote too
 
+    {"echo": 4.2}                            4.2 more seconds of an answer are being played over
+                                             there: the microphone ignores them, so that the
+                                             robot does not answer itself. {"echo": 0} ends it
+
 The answer is not played here. Every sentence becomes a file in DIR, announced by
 an event with `turn` and `audio` (the file name). The last event of a turn has
-`turn` and `result`: answered, stopped, not_understood or failed."""
+`turn` and `result`: answered, stopped, not_understood or failed. What the robot
+says by itself or to somebody at its microphone is handed over too, without `turn`."""
 
 import json
 import re
@@ -44,6 +49,7 @@ class Turn:
 class Remote:
     def __init__(self, folder: str):
         self.folder = Path(folder)
+        self._own = 0
 
     @staticmethod
     def parse(line: str):
@@ -59,8 +65,8 @@ class Remote:
         for switch in ("mic", "sound"):
             if switch in request:
                 return request if isinstance(request[switch], bool) else None
-        if "hold" in request:
-            seconds = request["hold"]
+        if "hold" in request or "echo" in request:
+            seconds = request.get("hold", request.get("echo"))
             valid = isinstance(seconds, (int, float)) and 0 <= seconds <= MAX_HOLD_SEC
             return request if valid else None
         # The name becomes a file name, so it must not be able to be a path.
@@ -81,7 +87,12 @@ class Remote:
             path.unlink(missing_ok=True)
 
     def save(self, turn: Turn, wav_bytes: bytes) -> str:
-        turn.sentences += 1
-        name = f"{turn.name}-{turn.sentences}.wav"
+        """`turn` is None for what the robot says out loud itself."""
+        if turn:
+            turn.sentences += 1
+            name = f"{turn.name}-{turn.sentences}.wav"
+        else:
+            self._own += 1
+            name = f"robot-{self._own}.wav"
         (self.folder / name).write_bytes(wav_bytes)
         return name

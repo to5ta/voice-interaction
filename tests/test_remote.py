@@ -204,7 +204,7 @@ def test_the_headset_hears_nothing_of_a_remote_answer(monkeypatch, no_llm, tmp_p
     assert [turn for _, turn in during if turn] == []
     assert [name for name, _ in during].count("play_wav") == len(FakeResponder.answer), "only the local answer"
     events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-    assert [e["audio"] for e in events if "audio" in e] == ["a1-1.wav", "a1-2.wav"]
+    assert [e["audio"] for e in events if "audio" in e] == ["a1-1.wav", "a1-2.wav", "robot-1.wav", "robot-2.wav"]
 
 
 @pytest.mark.parametrize("seconds", [-1, 31, "5", None])
@@ -294,6 +294,39 @@ def test_the_robots_sound_can_be_switched_off(monkeypatch, no_llm, tmp_path):  #
     assert played == []
     events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     assert [e["answer"] for e in events if "answer" in e] == ["Hallo!"] + FakeResponder.answer
+
+
+@pytest.mark.parametrize("sound", [True, False])
+def test_what_the_robot_says_itself_is_handed_over_too(monkeypatch, no_llm, tmp_path, sound):  # noqa: F811
+    path, played = tmp_path / "events.jsonl", []
+    app = ChatApp(lang="de", typed_input=True, events=str(path), remote=str(tmp_path), stop_words=None)
+    monkeypatch.setattr(audio, "play_wav", lambda wav, **kwargs: played.append(wav))
+    app.synthesizer = type("Voice", (), {"synthesize": staticmethod(str.encode)})
+    app._remote_request({"sound": sound})
+    app._speak("Hallo!")
+    app._speak("Na?")
+    assert played == ([b"Hallo!", b"Na?"] if sound else [])
+    events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    files = [e["audio"] for e in events if "audio" in e]
+    assert [(tmp_path / name).read_bytes() for name in files] == [b"Hallo!", b"Na?"]
+    assert not any("turn" in e for e in events)
+
+
+def test_the_microphone_ignores_what_the_other_program_plays(monkeypatch, no_llm, tmp_path):  # noqa: F811
+    app = ChatApp(lang="de", remote=str(tmp_path), stop_words=None)
+    now = [100.0]
+    monkeypatch.setattr("voice_interaction.echo.time.monotonic", lambda: now[0])
+    assert not app._echoing()
+    app._remote_request(Remote.parse('{"echo": 3}'))
+    app._remote_request(Remote.parse('{"echo": 2}'))  # the next sentence follows the first
+    now[0] = 105.4
+    assert app._echoing()
+    now[0] = 105.6
+    assert not app._echoing()
+    app._remote_request({"echo": 20})
+    app._remote_request({"echo": 0})
+    assert not app._echoing()
+    assert Remote.parse('{"echo": 31}') is None
 
 
 @needs_models

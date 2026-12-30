@@ -80,6 +80,7 @@ class ChatApp(EchoApp):
 
     def _parts(self) -> dict:
         parts = super()._parts()
+        parts["llm"] = {"prompt": self.responder.system_prompt}
         if self.commands is not None:
             parts["commands"] = {"engine": cfg.COMMANDS}
         return parts

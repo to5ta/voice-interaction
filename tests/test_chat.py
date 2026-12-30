@@ -186,6 +186,7 @@ def test_a_missing_server_is_reported_at_startup():
 class FakeResponder:
     """Stands in for the LLM inside ChatApp."""
 
+    system_prompt = "Du bist ein Roboter."
     answer = ["Mir geht es gut.", "Und dir?"]
 
     def __init__(self, **kwargs):

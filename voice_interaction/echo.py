@@ -90,6 +90,7 @@ class EchoApp:
         self._interrupted = threading.Event()
         self._mic_off = False  # switched off by hand, unlike the pauses while it speaks
         self._sound_off = threading.Event()
+        self._echo_until = 0.0  # another program is playing an answer until then
         self._cut = _Either(self._interrupted, self._sound_off)
         self._audio_known = threading.Event()  # set once it is clear whether there is any
         self._audio_process = None
@@ -328,6 +329,9 @@ class EchoApp:
         elif "sound" in request:
             (self._sound_off.clear if request["sound"] else self._sound_off.set)()
             self.sounds.mute(not request["sound"])
+        elif "echo" in request:
+            now = time.monotonic()
+            self._echo_until = min(max(self._echo_until, now) + request["echo"], now + 60) if request["echo"] else 0.0
         elif "hold" in request:
             self._hold_until = time.monotonic() + request["hold"]
             if request["hold"]:
@@ -352,8 +356,12 @@ class EchoApp:
     def _held(self) -> bool:
         return time.monotonic() < self._hold_until
 
+    def _echoing(self) -> bool:
+        return time.monotonic() < self._echo_until + 0.5 if self._echo_until else False
+
     def _give_up_everything(self) -> None:
         """Whatever is running or waiting makes way for the question to come."""
+        self._echo_until = 0.0
         for turn in list(self._turns.values()):
             turn.stopped = True  # stays in the queue, so that its end is reported
         for waiting in self._drain_typed():
@@ -444,7 +452,8 @@ class EchoApp:
     def _speak(self, text: str, keep: bool = False) -> None:
         """Say it; with `keep` the audio is stored for the next start."""
         self.events.emit("speaking", answer=text)
-        if self._sound_off.is_set() and not self._turn:
+        silent = self._sound_off.is_set() and not self._turn
+        if silent and not self.remote:
             self.sounds.hush()
             return  # only to be read
         started = time.monotonic()
@@ -460,7 +469,10 @@ class EchoApp:
         if self._turn:
             self.events.emit("speaking", turn=self._turn.name,
                              audio=self.remote.save(self._turn, wav_bytes))
-        elif self.no_audio:
+            return
+        if self.remote:
+            self.events.emit("speaking", audio=self.remote.save(None, wav_bytes))
+        if self.no_audio or silent:
             pass
         elif self.stop_words or self.remote:
             audio.play_wav(wav_bytes, device=self.output_device, interrupted=self._cut)
@@ -509,8 +521,8 @@ class EchoApp:
             hearing = False
 
             for chunk in mic.chunks():
-                if self._mic_off or self._held():
-                    # Switched off, or somebody speaks into the other program: drop
+                if self._mic_off or self._held() or self._echoing():
+                    # Switched off, or the other program is recording or playing: drop
                     # what it hears, even a sentence that has already begun.
                     self.endpointer.reset()
                     pre_roll.clear()
