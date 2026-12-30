@@ -288,8 +288,13 @@ CLI flags override them.
 | `VI_LLM_MODEL` | `qwen2.5-0.5b` | Which chat model (see below) |
 | `VI_LLM_THREADS` | `2` | llama.cpp threads |
 | `VI_GREETING` | – | Spoken once when everything is ready |
+| `VI_STARTUP_TEXT` | – | Spoken right after the start, while everything is still loading |
+| `VI_SOUND_VOLUME` | `0` | Signal tones for every state, 0 (off) to 1 |
+| `VI_VOICE_EFFECT` | – | Robot voice: `monotone`, `tin`, `droid`, `toy` or `chip` |
+| `VI_COMMANDS` | – | Python file whose `handle(text, times)` gets every utterance before the LLM |
 | `VI_STOP_WORDS` | – | Words that interrupt an answer, comma-separated |
 | `VI_LLM_URL` | – | Ask a running `llama-server` instead of loading a model |
+| `VI_LLM_WAIT_SEC` | `0` | How long to wait at startup for that server |
 | `VI_LLM_GPU_LAYERS` | `0` | Layers on the GPU; `-1` = all. Needs a CUDA build |
 | `VI_LLM_MAX_TOKENS` | `80` | Hard cap on the answer length |
 | `VI_LLM_CONTEXT` | `1024` | Context window (system prompt + history + turn) |
