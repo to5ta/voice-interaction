@@ -330,7 +330,9 @@ class EchoApp:
                 self._typed.put(text)
 
     def _remote_request(self, request: dict) -> None:
-        if "mic" in request:
+        if "prompt" in request:
+            pass  # nobody here to instruct, see ChatApp
+        elif "mic" in request:
             self._mic_off = not request["mic"]
         elif "sound" in request:
             (self._sound_off.clear if request["sound"] else self._sound_off.set)()

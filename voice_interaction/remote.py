@@ -9,6 +9,9 @@ two conversations cannot mix. The other program starts this one with
     {"turn": "a1", "wav": true}              a spoken one, in DIR/a1.wav (16 kHz, mono, 16 bit)
     {"stop": "a1"}                           give up that turn, waiting or running
     {"stop": true}                           silence whatever is being said
+    {"prompt": "You are ..."}                replace the system prompt from the next question on
+                                             and forget the conversation; "" brings the usual
+                                             one back. Works without --remote too
     {"hear": "<base64>"}                     the next piece of a recording that is still going
                                              on (raw samples), after a hold: shown as `partial`
     {"turn": "a1", "wav": true, "heard": true}   ... and its end. The pieces were complete, so
@@ -113,8 +116,9 @@ class Remote:
             return None
         if "stop" in request:
             return request
-        if "hear" in request:
-            return request if isinstance(request["hear"], str) else None
+        for text in ("hear", "prompt"):
+            if text in request:
+                return request if isinstance(request[text], str) else None
         for switch in ("mic", "sound"):
             if switch in request:
                 return request if isinstance(request[switch], bool) else None

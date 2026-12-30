@@ -378,3 +378,15 @@ def test_signal_tones_are_reported_even_when_silent_here(monkeypatch, no_llm, tm
     events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     assert [(e["tone"], e["loop"]) for e in events] == [(["heard", "thinking"], True), ([], False)]
     assert audio.wav_to_array((tmp_path / "tone-thinking.wav").read_bytes())[0].size
+
+
+def test_the_system_prompt_can_be_replaced_and_restored(no_llm, tmp_path):  # noqa: F811
+    app, forgotten = ChatApp(lang="de"), []
+    usual = app.responder.system_prompt
+    app.responder.reset = lambda: forgotten.append(True)
+    app._remote_request(Remote.parse('{"prompt": "Du bist ein Pirat."}'))
+    assert app.responder.system_prompt == "Du bist ein Pirat." and forgotten == [True]
+    assert app._parts()["llm"]["prompt"] == usual, "a display must still know the usual one"
+    app._remote_request(Remote.parse('{"prompt": " "}'))
+    assert app.responder.system_prompt == usual
+    assert Remote.parse('{"prompt": 5}') is None

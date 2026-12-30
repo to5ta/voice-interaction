@@ -72,6 +72,14 @@ class ChatApp(EchoApp):
             gpu_layers=gpu_layers,
             server_url=server_url,
         )
+        self._usual_prompt = self.responder.system_prompt
+
+    def _remote_request(self, request: dict) -> None:
+        if "prompt" in request:
+            self.responder.system_prompt = request["prompt"].strip() or self._usual_prompt
+            self.responder.reset()  # earlier answers would keep up the old manner
+        else:
+            super()._remote_request(request)
 
     def _load_steps(self) -> dict:
         if not self.responder.server_url:
@@ -80,7 +88,7 @@ class ChatApp(EchoApp):
 
     def _parts(self) -> dict:
         parts = super()._parts()
-        parts["llm"] = {"prompt": self.responder.system_prompt}
+        parts["llm"] = {"prompt": self._usual_prompt}
         if self.commands is not None:
             parts["commands"] = {"engine": cfg.COMMANDS}
         return parts
