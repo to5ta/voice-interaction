@@ -559,7 +559,7 @@ pip install pytest
 pytest
 ```
 
-Twenty-one tests, none of which need a microphone, a speaker, or llama-cpp-python:
+None of the tests need a microphone, a speaker, or llama-cpp-python:
 
 - `tests/test_vad.py` — pause detection: endpoint timing, threshold adaptation from the noise
   floor, rejection of short blips, the maximum-utterance cap. No models needed, runs anywhere.

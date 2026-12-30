@@ -4,6 +4,7 @@ into files instead of the robot's own speaker.
 Run with: pytest
 """
 
+import io
 import json
 import queue
 import threading
@@ -18,8 +19,8 @@ from voice_interaction.chat import ChatApp
 from voice_interaction.remote import Remote
 from voice_interaction.stt import SpeechRecognizer
 
-from conftest import needs_models, quiet, to_mic_rate
-from test_chat import FakeResponder
+from conftest import FakeMicrophone, needs_models, quiet, to_mic_rate
+from test_chat import FakeResponder, no_llm  # noqa: F401 - a fixture
 
 
 @pytest.mark.parametrize("line", ["Wer bist du?", "{kaputt", "[1]", "{}", '{"turn": "../x"}', '{"turn": ""}'])
@@ -182,3 +183,25 @@ def test_a_model_that_fails_is_reported(robot):
     robot.responder.stream = stream
     robot.send(turn="a1", text="Wer bist du?")
     assert robot.turn("a1")[-1]["result"] == "failed"
+
+
+@needs_models
+@pytest.mark.parametrize("stop_words", [None, "stopp"])
+def test_the_headset_hears_nothing_of_a_remote_answer(monkeypatch, no_llm, tmp_path, stop_words):  # noqa: F811
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"turn": "a1", "text": "Wer bist du?"}\nUnd du?\n'))
+    monkeypatch.setattr(audio, "Microphone", lambda **kwargs: FakeMicrophone(quiet(3.0, 9)))
+    monkeypatch.setattr(cfg, "SOUND_VOLUME", 0.1)
+    path = tmp_path / "events.jsonl"
+    during = []
+    app = ChatApp(lang="de", typed_input=True, remote=str(tmp_path), stop_words=stop_words, events=str(path))
+    if stop_words:  # it would use up the fake microphone
+        monkeypatch.setattr(app, "_watch_for_stop", lambda mic, done: done.wait())
+    for name in ("play_wav", "play_samples"):
+        monkeypatch.setattr(audio, name, lambda *args, _name=name, **kwargs: during.append((_name, app._turn)))
+    app.run()
+
+    assert no_llm.asked == ["Wer bist du?", "Und du?"]
+    assert [turn for _, turn in during if turn] == []
+    assert [name for name, _ in during].count("play_wav") == len(FakeResponder.answer), "only the local answer"
+    events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert [e["audio"] for e in events if "audio" in e] == ["a1-1.wav", "a1-2.wav"]
