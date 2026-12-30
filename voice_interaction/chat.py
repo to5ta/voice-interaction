@@ -9,6 +9,8 @@ The answer is spoken sentence by sentence as it is generated. On a Nano that
 matters more than anything else in this file: the robot starts talking after
 the first sentence (about a second) instead of after the last one."""
 
+import importlib.util
+import os
 import queue
 import sys
 import threading
@@ -23,6 +25,16 @@ from .llm import Responder
 def _name(responder) -> str:
     """Behind a server the model is the server's business, not ours to claim."""
     return "" if responder.server_url else f"{responder.model.name}, "
+
+
+def load_commands(path: str):
+    """The `handle` function of a robot's own command file."""
+    if not path:
+        return None
+    spec = importlib.util.spec_from_file_location("robot_commands", os.path.expanduser(path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.handle
 
 
 def _where(responder) -> str:
@@ -49,6 +61,7 @@ class ChatApp(EchoApp):
         **kwargs,
     ):
         super().__init__(**kwargs)
+        self.commands = load_commands(cfg.COMMANDS)
         self.responder = Responder(
             lang=self.language.code,
             model=llm_model,
@@ -60,15 +73,45 @@ class ChatApp(EchoApp):
             server_url=server_url,
         )
 
-    def _load(self) -> None:
-        super()._load()
+    def _load_steps(self) -> dict:
         if not self.responder.server_url:
             models.require_llm(self.responder.model.name)
+        return {**super()._load_steps(), "llm": self._load_llm}
+
+    def _parts(self) -> dict:
+        parts = super()._parts()
+        if self.commands is not None:
+            parts["commands"] = {"engine": cfg.COMMANDS}
+        return parts
+
+    def _abort_loading(self) -> None:
+        self.responder.cancel()  # it may be waiting for a server
+
+    def _load_llm(self) -> None:
         started = time.monotonic()
-        self.responder.load()
+        self.responder.load(wait_sec=cfg.LLM_WAIT_SEC)
         print(f"LLM ready in {time.monotonic() - started:.1f}s "
               f"({_name(self.responder)}{_where(self.responder)}, "
               f"max {self.responder.max_tokens} tokens)")
+
+    def _run_command(self, text: str):
+        """The sentence that answers a robot command, or None for small talk."""
+        if self.commands is None:
+            return None
+        try:
+            result = self.commands(text, dict(self._times))
+        except Exception as exc:  # a broken command must not end the conversation
+            print(f"  command : failed: {exc}")
+            self.sounds.play("error")
+            return None
+        if result is None:
+            return None
+        ok, sentence = result
+        self._times["command"] = time.time()
+        print(f"  command : {'done' if ok else 'refused'}: {sentence}")
+        self.events.emit("command", ok=ok)
+        self.sounds.play("tool" if ok else "tool_failed")
+        return sentence
 
     def _reply_parts(self, text: str):
         """Yield the answer sentence by sentence as the model produces it.
@@ -77,6 +120,10 @@ class ChatApp(EchoApp):
         decoded while the current one is still being spoken. That overlap is
         most of the reason a 3 tokens/s machine does not feel like one — only
         the first sentence is ever actually waited for."""
+        command = self._run_command(text)
+        if command is not None:
+            yield command
+            return
         sentences = queue.Queue()
 
         def generate():
@@ -104,6 +151,7 @@ class ChatApp(EchoApp):
                 break
             if isinstance(item, Exception):
                 print(f"  answer  : (generation failed: {item})")
+                self.sounds.play("error")
                 return
             if not answered:
                 print(f"  thinking: {time.monotonic() - started:.1f}s to the first sentence")

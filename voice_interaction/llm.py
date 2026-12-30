@@ -14,10 +14,10 @@ one you don't.
 llama-cpp-python is imported lazily: the speech stack must keep working — and
 its tests keep running — on machines that never installed it."""
 
-import collections
 import json
 import logging
 import threading
+import time
 import unicodedata
 import urllib.error
 import urllib.request
@@ -177,15 +177,17 @@ class Responder:
         )
         turns = cfg.LLM_HISTORY_TURNS if history_turns is None else history_turns
         # Two messages per exchange: the question and the answer.
-        self._history = collections.deque(maxlen=max(0, turns) * 2)
+        self._max_messages = max(0, turns) * 2
+        self._history: List[dict] = []
         self.last_token_count = 0
         self.server_url = (server_url or cfg.LLM_URL or "").rstrip("/") or None
         self._llm = None
         self._cancelled = threading.Event()
 
-    def load(self) -> None:
+    def load(self, wait_sec: float = 0) -> None:
+        """`wait_sec` applies to a server, which may still be loading its model."""
         if self.server_url:
-            self._check_server()
+            self._check_server(wait_sec)
             return
         path = cfg.llm_path(self.model)
         if not path.exists():
@@ -247,13 +249,17 @@ class Responder:
             {"role": "user", "content": text},
         ]
 
-    def _check_server(self) -> None:
+    def _check_server(self, wait_sec: float) -> None:
         """Fail at startup, not on the first question."""
-        try:
-            with urllib.request.urlopen(self.server_url + "/health", timeout=5):
-                pass
-        except OSError as exc:  # URLError and HTTPError (503 while loading) too
-            raise SystemExit(f"No LLM server ready at {self.server_url}: {exc}") from exc
+        deadline = time.monotonic() + wait_sec
+        while True:
+            try:
+                with urllib.request.urlopen(self.server_url + "/health", timeout=5):
+                    return
+            except OSError as exc:  # URLError and HTTPError (503 while loading) too
+                if time.monotonic() >= deadline or self._cancelled.is_set():
+                    raise SystemExit(f"No LLM server ready at {self.server_url}: {exc}") from exc
+            time.sleep(0.5)
 
     def _complete_remote(self, text: str) -> Iterator[dict]:
         """Same chunks as llama-cpp-python, read from llama-server instead."""
@@ -334,9 +340,18 @@ class Responder:
         if self._cancelled.is_set():
             return
         answer = clean_for_speech("".join(collected))
-        if answer and self._history.maxlen:
-            self._history.append({"role": "user", "content": text})
-            self._history.append({"role": "assistant", "content": answer})
+        if answer:
+            self._remember({"role": "user", "content": text},
+                           {"role": "assistant", "content": answer})
+
+    def _remember(self, *messages: dict) -> None:
+        """Bounds the prompt. The oldest exchanges go in one block, not one per
+        turn: a server reuses the part of the prompt that did not change, and
+        dropping something at the front makes it read everything again."""
+        self._history.extend(messages)
+        if len(self._history) > self._max_messages:
+            keep = self._max_messages // 4 * 2
+            self._history = self._history[-keep:] if keep else []
 
     def reply(self, text: str) -> str:
         """The whole answer as one string, for the non-streaming callers."""

@@ -130,6 +130,18 @@ LLM_SYSTEM_PROMPT = os.environ.get("VI_LLM_SYSTEM_PROMPT") or None
 # Spoken once everything is loaded and the robot is about to listen.
 GREETING = os.environ.get("VI_GREETING") or None
 
+# Spoken right after the start, while everything is still loading. The voice is
+# loading too at that point, so the sentence is kept as a WAV file in CACHE_DIR
+# and is available immediately from the second start on.
+STARTUP_TEXT = os.environ.get("VI_STARTUP_TEXT") or None
+CACHE_DIR = MODELS_DIR / "cache"
+
+# Playful distortion of the voice, see effects.py; empty means the plain voice.
+VOICE_EFFECT = os.environ.get("VI_VOICE_EFFECT") or None
+
+# Signal tones for every state, 0 (off) to 1.
+SOUND_VOLUME = float(os.environ.get("VI_SOUND_VOLUME") or 0)
+
 # Comma-separated words that silence the robot mid-answer. Off by default: the
 # microphone then stays open while the robot talks, which is only sound with a
 # headset or an echo-cancelling microphone.
@@ -142,10 +154,18 @@ STOP_DECOYS = {
     "en": "top shop drop stock hop what not and the you is it yes no",
 }
 
+# Path of a Python file with a function `handle(text, times)`: the place for a
+# robot's own commands. It gets every utterance before the LLM does and returns
+# None (not a command) or (succeeded, sentence to say). `times` maps "spoken"
+# and "recognized" to wall clock seconds, for measuring the reaction time.
+COMMANDS = os.environ.get("VI_COMMANDS") or None
+
 # Ask a running llama.cpp `llama-server` instead of loading a model in this
 # process, e.g. http://127.0.0.1:8080. This is how a Nano answers on its GPU:
 # CUDA 10.2 needs a patched build that llama-cpp-python has no wheel for.
 LLM_URL = os.environ.get("VI_LLM_URL") or None
+# How long `chat` waits at startup for that server to finish loading its model.
+LLM_WAIT_SEC = float(os.environ.get("VI_LLM_WAIT_SEC") or 0)
 
 # --- Endpointing ("Threshold-Pause") -------------------------------------
 # Silence after speech that ends an utterance.

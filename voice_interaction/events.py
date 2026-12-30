@@ -5,9 +5,12 @@ states it does not have to parse out of prose. States, in order of a turn:
 loading, calibrating, listening, hearing, thinking, speaking.
 
 `heard` carries the transcript, `partial` the live one, `answer` a sentence
-that is about to be spoken."""
+that is about to be spoken, `missing` what is still loading. The first event also has `parts`: engine,
+version and model of everything involved. `time` is the wall
+clock in seconds, so latencies can be read off the log."""
 
 import json
+import time
 
 
 class Events:
@@ -19,7 +22,7 @@ class Events:
         if self._file is None:
             return
         try:
-            self._file.write(json.dumps({"state": state, **fields}, ensure_ascii=False) + "\n")
+            self._file.write(json.dumps({"state": state, "time": round(time.time(), 3), **fields}, ensure_ascii=False) + "\n")
             self._file.flush()
         except OSError:  # the display went away; the conversation goes on
             self._file = None

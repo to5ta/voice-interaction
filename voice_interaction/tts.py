@@ -13,9 +13,9 @@ from typing import Optional
 
 import onnxruntime
 from piper import PiperVoice
-from piper.config import PiperConfig
+from piper.config import PiperConfig, SynthesisConfig
 
-from . import audio
+from . import audio, effects
 from . import config as cfg
 
 _LOGGER = logging.getLogger(__name__)
@@ -25,13 +25,18 @@ class Synthesizer:
     """One resident voice, with synthesis serialized so peak CPU and RAM stay
     predictable when several callers share the process."""
 
-    def __init__(self, lang: str = None, voice: str = None, num_threads: int = None):
+    def __init__(self, lang: str = None, voice: str = None, num_threads: int = None,
+                 effect: str = None):
         if voice is not None:
             self.voice_name = voice
             self.language = None
         else:
             self.language = cfg.get_language(lang)
             self.voice_name = self.language.piper_voice
+        self.effect = effect or cfg.VOICE_EFFECT
+        if self.effect and self.effect not in effects.EFFECTS:
+            raise ValueError(f"Unknown voice effect '{self.effect}'. "
+                             f"Available: {', '.join(sorted(effects.EFFECTS))}")
         self.num_threads = num_threads or cfg.TTS_THREADS
         self._lock = threading.Lock()
         self._voice: Optional[PiperVoice] = None
@@ -74,10 +79,21 @@ class Synthesizer:
         """Return a complete WAV file as bytes."""
         assert self._voice is not None, "call load() first"
         with self._lock:
-            buf = io.BytesIO()
-            with wave.open(buf, "wb") as wav_file:
-                self._voice.synthesize_wav(text, wav_file)
-            return buf.getvalue()
+            wav_bytes = self._synthesize_plain(text)
+        if self.effect:
+            samples, rate = audio.wav_to_array(wav_bytes)
+            wav_bytes = audio.array_to_wav(effects.apply(self.effect, samples, rate), rate)
+        return wav_bytes
+
+    def _synthesize_plain(self, text: str) -> bytes:
+        options = None
+        if self.effect:
+            normal = self._voice.config.length_scale
+            options = SynthesisConfig(length_scale=normal * effects.length_scale(self.effect))
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wav_file:
+            self._voice.synthesize_wav(text, wav_file, syn_config=options)
+        return buf.getvalue()
 
     def speak(self, text: str, device=None) -> None:
         """Synthesize and play through the speaker, blocking until done."""

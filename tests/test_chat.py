@@ -19,6 +19,7 @@ import pytest
 
 from voice_interaction import audio
 from voice_interaction import chat as chat_module
+from voice_interaction import config as cfg
 from voice_interaction.chat import ChatApp
 from voice_interaction.llm import Responder, clean_for_speech, sentences
 
@@ -195,7 +196,7 @@ class FakeResponder:
         self.max_tokens = 32
         self.asked = []
 
-    def load(self):
+    def load(self, wait_sec=0):
         pass
 
     def stream(self, text):
@@ -238,6 +239,7 @@ def test_the_greeting_is_spoken_before_listening(monkeypatch, no_llm, tmp_path):
     ChatApp(lang="de", greeting="Hallo, ich bin startklar.", events=str(path)).run()
 
     events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    events = events[events.index(next(e for e in events if not e.get("missing"))):]  # skip loading progress
     assert [e["state"] for e in events] == ["loading", "calibrating", "speaking", "listening"]
     assert events[2]["answer"] == "Hallo, ich bin startklar."
     assert mic.muted_for == 1
@@ -341,6 +343,7 @@ def test_events_follow_the_turn(monkeypatch, no_llm, spoken_phrase, tmp_path):
     ChatApp(lang="de", show_partial=False, events=str(path)).run()
 
     events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    events = events[events.index(next(e for e in events if not e.get("missing"))):]  # skip loading progress
     assert [e["state"] for e in events] == [
         "loading", "calibrating", "listening", "hearing", "thinking",
         "speaking", "speaking", "listening",
@@ -381,3 +384,27 @@ def test_a_failing_model_does_not_stop_the_robot(monkeypatch, no_llm, spoken_phr
 
     assert ChatApp(lang="de", show_partial=False).run() == 0
     assert spoken == []
+
+
+@needs_models
+def test_a_command_never_reaches_the_model(monkeypatch, no_llm, tmp_path):
+    robot = tmp_path / "robot.py"
+    robot.write_text(
+        "def handle(text, times):\n"
+        "    assert times['recognized'] >= times['spoken']\n"
+        "    if text == 'kaputt': raise RuntimeError('boom')\n"
+        "    return (True, 'Licht ist an.') if 'licht' in text else None\n", encoding="utf-8")
+    monkeypatch.setattr(cfg, "COMMANDS", str(robot))
+    monkeypatch.setattr("sys.stdin", io.StringIO("mach das licht an\nwie geht es\nkaputt\n"))
+    monkeypatch.setattr(audio, "Microphone", lambda **kwargs: FakeMicrophone(quiet(3.0, 9)))
+    monkeypatch.setattr(audio, "play_wav", lambda wav_bytes, device=None: None)
+    path = tmp_path / "events.jsonl"
+
+    ChatApp(lang="de", typed_input=True, events=str(path)).run()
+
+    assert no_llm.asked == ["wie geht es", "kaputt"]
+    events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert [e["ok"] for e in events if e["state"] == "command"] == [True]
+    assert "Licht ist an." in [e.get("answer") for e in events]
+    latency = [e["latency"] for e in events if "latency" in e][0]
+    assert 0 <= latency["recognized"] <= latency["command"] <= latency["sound"]

@@ -5,6 +5,9 @@ endpointer → Vosk → Piper → speaker — and doubles as the hardware smoke
 test for a new robot: if echo works, every piece is wired up correctly."""
 
 import collections
+import concurrent.futures
+import hashlib
+import importlib.metadata
 import queue
 import sys
 import threading
@@ -14,6 +17,7 @@ from . import audio
 from . import config as cfg
 from . import models
 from .events import Events
+from .sounds import Sounds
 from .stt import SpeechRecognizer
 from .tts import Synthesizer
 from .vad import Endpointer, Event
@@ -23,6 +27,13 @@ from .vad import Endpointer, Event
 PRE_ROLL_BLOCKS = 5
 
 CALIBRATION_BLOCKS = 16  # ~1 s at 64 ms per block
+
+
+def _engine(label: str, package: str) -> str:
+    try:
+        return f"{label} {importlib.metadata.version(package)}"
+    except importlib.metadata.PackageNotFoundError:
+        return label
 
 
 class EchoApp:
@@ -46,23 +57,92 @@ class EchoApp:
         self.show_partial = show_partial
         self.events = Events(events)
         self.typed_input = typed_input
+        self.sounds = Sounds(cfg.SOUND_VOLUME, device=output_device)
         self._typed = queue.Queue()
         self.greeting = greeting or cfg.GREETING
         words = (stop_words or cfg.STOP_WORDS or "").lower().replace(",", " ")
         self.stop_words = set(words.split())
         self._interrupted = threading.Event()
         self._in_turn = False
+        self._times = {}  # wall clock of each step of the current turn
         self.recognizer = SpeechRecognizer(lang=self.language.code)
         self.synthesizer = Synthesizer(lang=self.language.code, voice=voice)
         self.endpointer = Endpointer(threshold=threshold, silence_sec=silence_sec)
 
-    def _load(self) -> None:
+    def _load_steps(self) -> dict:
+        """What has to be ready before the robot can listen, by name."""
         models.require_language(self.language.code, self.synthesizer.voice_name)
+        return {"speech": self.recognizer.load, "voice": self.synthesizer.load}
+
+    def _parts(self) -> dict:
+        """Which engine and model does what, for a display's diagnostics."""
+        return {"speech": {"engine": _engine("Vosk", "vosk"), "model": self.language.vosk_model},
+                "voice": {"engine": _engine("Piper", "piper-tts"), "model": self.synthesizer.voice_name,
+                          "effect": self.synthesizer.effect}}
+
+    def _load(self) -> None:
+        """Load everything at once and keep the listener informed meanwhile: a
+        tone at the start, a spoken line, a tick while waiting, and a checkpoint
+        tone for every part that is done."""
         started = time.monotonic()
-        self.recognizer.load()
-        self.synthesizer.load()
-        print(f"Models loaded in {time.monotonic() - started:.1f}s "
-              f"(Vosk: {self.language.vosk_model}, Piper: {self.synthesizer.voice_name})")
+        steps = self._load_steps()
+        self.events.emit("loading", missing=sorted(steps), parts=self._parts())
+        self.sounds.start("boot")
+        try:
+            self._run_steps(steps, started)
+        except BaseException:
+            self.sounds.play("error")
+            raise
+        self.sounds.hush()
+
+    def _run_steps(self, steps: dict, started: float) -> None:
+        pool = concurrent.futures.ThreadPoolExecutor(len(steps))
+        try:
+            running = {pool.submit(load): name for name, load in steps.items()}
+            announcement = self._cached_speech(cfg.STARTUP_TEXT)
+            while running:
+                if announcement:
+                    self.sounds.wait()  # let the boot tone finish
+                    audio.play_wav(announcement, device=self.output_device)
+                    announcement = None
+                self.sounds.start("waiting", loop=True)
+                done, _ = concurrent.futures.wait(
+                    running, return_when=concurrent.futures.FIRST_COMPLETED)
+                for future in done:
+                    name = running.pop(future)
+                    future.result()
+                    print(f"{name} ready after {time.monotonic() - started:.1f}s")
+                    self.events.emit("loading", missing=sorted(running.values()))
+                    self.sounds.play("checkpoint")
+                    if name == "voice" and cfg.STARTUP_TEXT:
+                        announcement = self._cache_speech(cfg.STARTUP_TEXT)
+        except BaseException:
+            self._abort_loading()
+            raise
+        finally:
+            pool.shutdown()
+
+    def _abort_loading(self) -> None:
+        """One part failed; tell the others not to keep waiting."""
+
+    def _cache_path(self, text: str):
+        key = f"{self.synthesizer.voice_name}|{self.synthesizer.effect}|{text}".encode("utf-8")
+        return cfg.CACHE_DIR / f"{hashlib.sha1(key).hexdigest()}.wav"
+
+    def _cached_speech(self, text: str):
+        path = self._cache_path(text or "")
+        return path.read_bytes() if text and path.exists() else None
+
+    def _cache_speech(self, text: str):
+        """Render the line for the next start; returns it only when this start
+        did not have it yet."""
+        path = self._cache_path(text)
+        if path.exists():
+            return None
+        wav_bytes = self.synthesizer.synthesize(text)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(wav_bytes)
+        return wav_bytes
 
     def _calibrate(self, mic) -> None:
         if self.endpointer.threshold is not None:
@@ -81,11 +161,19 @@ class EchoApp:
         playback can start before the answer is finished."""
         yield text
 
-    def _handle_utterance(self, mic, text: str) -> None:
+    def _latency(self) -> dict:
+        """Seconds from the end of the request to each later step."""
+        start = self._times.get("spoken")
+        return {step: round(t - start, 2) for step, t in self._times.items() if step != "spoken"}
+
+    def _handle_utterance(self, mic, text: str, spoken: float = None) -> None:
+        now = time.time()
+        self._times = {"spoken": spoken or now, "recognized": now}
         print(f"  heard   : {text}")
         self.events.emit("thinking", heard=text)
 
         if self._is_stop(text):  # nothing left to interrupt, and not a question
+            self.sounds.play("stopped")
             self.events.emit("stopped")
             self.recognizer.reset()
             return
@@ -94,6 +182,7 @@ class EchoApp:
         # what stops the echo app from echoing its own echo forever. With stop
         # words the mic stays open, but only the stop listener gets the audio.
         self._interrupted.clear()
+        self.sounds.start("heard", "thinking", loop=True)
         done = threading.Event()
         watcher = None
         if self.stop_words:
@@ -110,13 +199,16 @@ class EchoApp:
                     self._speak(part)
         finally:
             self._in_turn = False
+            self.sounds.hush()
             done.set()
             if watcher:
                 watcher.join()
             mic.unmute()  # also drops what was recorded meanwhile
             self.recognizer.reset()
+        print(f"  latency : {self._latency()}")
         if self._interrupted.is_set():
             print("  stopped.")
+            self.sounds.play("stopped")
             self.events.emit("stopped")
 
     def _read_typed(self) -> None:
@@ -148,6 +240,9 @@ class EchoApp:
         if self._interrupted.is_set():
             return
         print(f"  speaking ... ({time.monotonic() - started:.2f}s synthesis)")
+        self.sounds.hush()
+        if self._in_turn:
+            self._times.setdefault("sound", time.time())
         if self.stop_words:
             audio.play_wav(wav_bytes, device=self.output_device, interrupted=self._interrupted)
         else:
@@ -160,18 +255,31 @@ class EchoApp:
         finally:
             mic.unmute()
 
+    def _signal(self, mic, name: str) -> None:
+        if self.sounds.enabled:
+            mic.mute()  # the tone must not count as speech
+            self.sounds.play(name)
+            mic.unmute()
+
+    def _your_turn(self, mic) -> None:
+        self._signal(mic, "listening")
+        if "sound" in self._times:
+            self.events.emit("listening", latency=self._latency())
+        else:
+            self.events.emit("listening")
+
     def run(self) -> int:
         if self.typed_input:
             threading.Thread(target=self._read_typed, daemon=True).start()
-        self.events.emit("loading")
         self._load()
 
         with audio.Microphone(device=self.input_device) as mic:
             self.events.emit("calibrating")
             self._calibrate(mic)
+            self._signal(mic, "ready")
             if self.greeting:
                 self._greet(mic)
-            self.events.emit("listening")
+            self._your_turn(mic)
             print(f"\nReady - speak {self.language.label}. "
                   f"A pause of {self.endpointer.silence_sec:.1f}s ends your turn. "
                   f"Stop with Ctrl+C.\n")
@@ -189,7 +297,7 @@ class EchoApp:
                     if not self._typed.empty():
                         self._handle_utterance(mic, self._typed.get())
                         pre_roll.clear()
-                        self.events.emit("listening")
+                        self._your_turn(mic)
                     continue
 
                 if event is Event.SPEECH_START:
@@ -215,13 +323,16 @@ class EchoApp:
                     continue
 
                 if event is Event.ENDPOINT:
+                    # The turn ended when the speaker did, not when the pause was over.
+                    spoken = time.time() - self.endpointer.silence_sec
                     text = self.recognizer.final_text()
                     last_partial = ""
                     if text:
-                        self._handle_utterance(mic, text)
+                        self._handle_utterance(mic, text, spoken)
                     else:
                         print("  (nothing understood)")
-                    self.events.emit("listening")
+                        self._signal(mic, "not_understood")
+                    self._your_turn(mic)
                     print()
 
         return 0

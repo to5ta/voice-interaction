@@ -106,6 +106,16 @@ def wav_to_array(wav_bytes: bytes):
     return np.frombuffer(frames, dtype=np.int16), sample_rate
 
 
+def array_to_wav(samples: np.ndarray, sample_rate: int) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(sample_rate)
+        wav_file.writeframes(samples.astype(np.int16).tobytes())
+    return buf.getvalue()
+
+
 def play_wav(wav_bytes: bytes, device=None, interrupted=None) -> None:
     """Blocking playback — callers that must not transcribe their own output
     mute the microphone around this call.
@@ -115,18 +125,32 @@ def play_wav(wav_bytes: bytes, device=None, interrupted=None) -> None:
     samples, sample_rate = wav_to_array(wav_bytes)
     out_device = resolve_device(device if device is not None else cfg.OUTPUT_DEVICE, want_input=False)
     if interrupted is not None:
-        # Only this thread touches the stream; the other one just sets the flag.
-        block = sample_rate // 20
-        with sd.OutputStream(samplerate=sample_rate, device=out_device,
-                             channels=1, dtype="int16") as stream:
-            for start in range(0, len(samples), block):
-                if interrupted.is_set():
-                    stream.abort()  # drop what is still buffered
-                    return
-                stream.write(samples[start:start + block])
+        play_samples([samples], sample_rate, device=device, interrupted=interrupted)
         return
     sd.play(samples, samplerate=sample_rate, device=out_device)
     sd.wait()
+
+
+def play_samples(parts, sample_rate: int, device=None, loop: bool = False,
+                 interrupted=None) -> None:
+    """Play int16 arrays one after the other, the last one forever with
+    loop=True. Setting the threading.Event `interrupted` ends it promptly."""
+    out_device = resolve_device(device if device is not None else cfg.OUTPUT_DEVICE, want_input=False)
+    block = sample_rate // 20
+    parts = list(parts)
+    # Only this thread touches the stream; the other one just sets the flag.
+    # A fifth of a second of buffer: a Nano that is loading models misses more.
+    with sd.OutputStream(samplerate=sample_rate, device=out_device, latency=0.2,
+                         channels=1, dtype="int16") as stream:
+        while parts:
+            samples = parts[0]
+            for start in range(0, len(samples), block):
+                if interrupted is not None and interrupted.is_set():
+                    stream.abort()  # drop what is still buffered
+                    return
+                stream.write(samples[start:start + block])
+            if len(parts) > 1 or not loop:
+                parts.pop(0)
 
 
 def rms(chunk: bytes) -> float:
