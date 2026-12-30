@@ -150,6 +150,7 @@ def cmd_echo(args) -> int:
         stop_words=args.stop_words,
         remote=args.remote,
         no_audio=args.no_audio,
+        levels=args.levels,
         voice=args.voice,
     )
 
@@ -170,6 +171,7 @@ def cmd_chat(args) -> int:
         stop_words=args.stop_words,
         remote=args.remote,
         no_audio=args.no_audio,
+        levels=args.levels,
         llm_model=args.llm_model,
         max_tokens=args.max_tokens,
         system_prompt=args.system,
@@ -348,6 +350,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "leave the spoken answers in this directory, see remote.py")
     p.add_argument("--no-audio", action="store_true",
                    help="run without microphone and speaker, for --stdin and --remote")
+    p.add_argument("--levels", action="store_true",
+                   help="with --events: also report how loud the microphone is, four times a second")
     p.add_argument("--greeting", default=None, metavar="TEXT",
                    help="say this once everything is loaded")
     p.add_argument("--stop-words", default=None, metavar="WORDS",
@@ -372,6 +376,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "leave the spoken answers in this directory, see remote.py")
     p.add_argument("--no-audio", action="store_true",
                    help="run without microphone and speaker, for --stdin and --remote")
+    p.add_argument("--levels", action="store_true",
+                   help="with --events: also report how loud the microphone is, four times a second")
     p.add_argument("--greeting", default=None, metavar="TEXT",
                    help="say this once everything is loaded")
     p.add_argument("--stop-words", default=None, metavar="WORDS",

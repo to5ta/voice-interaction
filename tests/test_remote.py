@@ -251,3 +251,64 @@ def test_the_microphone_is_ignored_while_the_other_program_records(monkeypatch):
     assert marks["held"][len(marks["before"]):] == ["listening"]
     assert marks["kept"] == 0
     assert utterances == ["hallo"]
+
+
+@needs_models
+def test_a_hold_gives_up_everything_and_the_spoken_question_goes_first(robot, spoken_phrase):
+    (robot.folder / "b1.wav").write_bytes(audio.array_to_wav(spoken_phrase, cfg.SAMPLE_RATE))
+
+    def stream(text):
+        robot.responder.asked.append(text)
+        if len(robot.responder.asked) == 1:
+            robot.send(turn="a2", text="Zweite Frage")
+            robot.lines.put("Von der Tastatur\n")
+            robot.send(hold=20)
+            assert robot.app._interrupted.wait(timeout=10)
+            robot.send(turn="a3", text="Kam dazwischen")
+            robot.send(turn="b1", wav=True)
+        yield "Ein Satz."
+
+    robot.responder.stream = stream
+    robot.send(turn="a1", text="Erste Frage")
+    events = robot.turn("a1") + robot.turn("b1")
+    events += robot.turn("a3") if not any(e.get("turn") == "a3" and "result" in e for e in events) else []
+    results = {e["turn"]: e["result"] for e in events if "result" in e}
+    assert results == {"a1": "stopped", "b1": "answered", "a2": "stopped", "a3": "answered"}
+    assert list(results)[1] == "b1", "nothing comes before the spoken question"
+    assert len(robot.responder.asked) == 3 and "roboter" in robot.responder.asked[1]
+
+
+@needs_models
+def test_the_robots_sound_can_be_switched_off(monkeypatch, no_llm, tmp_path):  # noqa: F811
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"sound": false}\nWer bist du?\n'))
+    monkeypatch.setattr(audio, "Microphone", lambda **kwargs: FakeMicrophone(quiet(3.0, 9)))
+    monkeypatch.setattr(cfg, "SOUND_VOLUME", 0.1)
+    played = []
+    monkeypatch.setattr(audio, "play_wav", lambda *args, **kwargs: played.append(args))
+    monkeypatch.setattr(audio, "play_samples", lambda *args, **kwargs: played.append(args))
+    path = tmp_path / "events.jsonl"
+    app = ChatApp(lang="de", typed_input=True, stop_words="stopp", greeting="Hallo!", events=str(path))
+    monkeypatch.setattr(app, "_watch_for_stop", lambda mic, done: done.wait())
+    app._remote_request({"sound": False})
+    app.run()
+    assert played == []
+    events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert [e["answer"] for e in events if "answer" in e] == ["Hallo!"] + FakeResponder.answer
+
+
+@needs_models
+def test_a_switched_off_microphone_hears_nothing_but_shows_it(monkeypatch, no_llm, spoken_phrase, tmp_path):  # noqa: F811
+    levels = {}
+    for off in (False, True):
+        mic = FakeMicrophone(np.concatenate([quiet(1.2, 1), spoken_phrase, quiet(2.0, 2)]))
+        monkeypatch.setattr(audio, "Microphone", lambda **kwargs: mic)
+        monkeypatch.setattr(audio, "play_wav", lambda *args, **kwargs: None)
+        path = tmp_path / f"events-{off}.jsonl"
+        app = ChatApp(lang="de", events=str(path), levels=True)
+        app._remote_request({"mic": not off})
+        app.run()
+        events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        levels[off] = [v for e in events for v in e.get("levels", [])]
+        assert all(e["threshold"] >= 150 for e in events if "levels" in e)
+    assert len(no_llm.asked) == 1, "only the first run may reach the model"
+    assert max(levels[False]) > 1000 and set(levels[True]) == {0}

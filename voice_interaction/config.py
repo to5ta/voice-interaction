@@ -142,6 +142,9 @@ CACHE_DIR = MODELS_DIR / "cache"
 # Playful distortion of the voice, see effects.py; empty means the plain voice.
 VOICE_EFFECT = os.environ.get("VI_VOICE_EFFECT") or None
 
+# How fast the voice speaks: 1 is its natural pace, 0.8 a fifth slower.
+SPEECH_SPEED = float(os.environ.get("VI_SPEECH_SPEED") or 1)
+
 # Signal tones for every state, 0 (off) to 1.
 SOUND_VOLUME = float(os.environ.get("VI_SOUND_VOLUME") or 0)
 

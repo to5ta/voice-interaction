@@ -75,3 +75,38 @@ def test_old_exchanges_leave_the_prompt_in_blocks():
         lengths.append(len(responder._history) // 2)
     assert max(lengths) == 4
     assert lengths == [1, 2, 3, 4, 2, 3, 4, 2, 3, 4, 2, 3]
+
+
+def test_every_part_greets_on_its_own_and_one_after_the_other(monkeypatch):
+    app = EchoApp(lang="de")
+    played = []
+    app.sounds.play = lambda *names: played.extend(names)
+    monkeypatch.setattr(app, "_load_steps", lambda: {n: lambda: None for n in ("speech", "voice", "llm", "camera")})
+    app._load()
+    assert sorted(played) == ["part", "part_llm", "part_speech", "part_voice"]
+
+
+def test_waiting_knocks_every_one_to_one_and_a_half_seconds():
+    for name in ("waiting", "thinking"):
+        assert 1 <= len(sounds.render(name)) / sounds.RATE <= 1.5
+        assert np.abs(sounds.render(name)).max() < 0.6 * np.abs(sounds.render("part_voice")).max()
+
+
+def test_muting_ends_a_sound_and_keeps_new_ones_from_starting(monkeypatch):
+    started = []
+
+    def play(parts, rate, device, loop, interrupted):
+        started.append(True)
+        assert interrupted.wait(2)
+
+    monkeypatch.setattr(audio, "play_samples", play)
+    player = sounds.Sounds(volume=0.3)
+    player.start("waiting", loop=True)
+    player.mute(True)
+    player.wait()
+    player.start("ready")
+    assert len(started) == 1
+    player.mute(False)
+    player.start("waiting", loop=True)
+    player.hush()
+    assert len(started) == 2

@@ -9,9 +9,12 @@ two conversations cannot mix. The other program starts this one with
     {"turn": "a1", "wav": true}              a spoken one, in DIR/a1.wav (16 kHz, mono, 16 bit)
     {"stop": "a1"}                           give up that turn, waiting or running
     {"stop": true}                           silence whatever is being said
-    {"hold": 20}                             ignore the microphone for up to 20 s, because
-                                             somebody is speaking into the other program;
-                                             ends with its next turn or with {"hold": 0}
+    {"hold": 20}                             somebody starts speaking into the other program:
+                                             give up everything that runs or waits, and ignore
+                                             the microphone for up to 20 s. Ends with the next
+                                             spoken turn, which goes first, or with {"hold": 0}
+    {"mic": false}, {"sound": false}         switch the robot's own microphone or speaker off,
+                                             or on again with true; works without --remote too
 
 The answer is not played here. Every sentence becomes a file in DIR, announced by
 an event with `turn` and `audio` (the file name). The last event of a turn has
@@ -53,6 +56,9 @@ class Remote:
             return None
         if "stop" in request:
             return request
+        for switch in ("mic", "sound"):
+            if switch in request:
+                return request if isinstance(request[switch], bool) else None
         if "hold" in request:
             seconds = request["hold"]
             valid = isinstance(seconds, (int, float)) and 0 <= seconds <= MAX_HOLD_SEC

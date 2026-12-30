@@ -37,6 +37,7 @@ class Synthesizer:
         if self.effect and self.effect not in effects.EFFECTS:
             raise ValueError(f"Unknown voice effect '{self.effect}'. "
                              f"Available: {', '.join(sorted(effects.EFFECTS))}")
+        self.speed = min(2.0, max(0.5, cfg.SPEECH_SPEED))
         self.num_threads = num_threads or cfg.TTS_THREADS
         self._lock = threading.Lock()
         self._voice: Optional[PiperVoice] = None
@@ -87,9 +88,11 @@ class Synthesizer:
 
     def _synthesize_plain(self, text: str) -> bytes:
         options = None
-        if self.effect:
-            normal = self._voice.config.length_scale
-            options = SynthesisConfig(length_scale=normal * effects.length_scale(self.effect))
+        if self.effect or self.speed != 1:
+            length = self._voice.config.length_scale / self.speed
+            if self.effect:
+                length *= effects.length_scale(self.effect)
+            options = SynthesisConfig(length_scale=length)
         buf = io.BytesIO()
         with wave.open(buf, "wb") as wav_file:
             self._voice.synthesize_wav(text, wav_file, syn_config=options)

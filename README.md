@@ -290,6 +290,7 @@ CLI flags override them.
 | `VI_GREETING` | – | Spoken once when everything is ready |
 | `VI_STARTUP_TEXT` | – | Spoken right after the start, while everything is still loading |
 | `VI_SOUND_VOLUME` | `0` | Signal tones for every state, 0 (off) to 1 |
+| `VI_SPEECH_SPEED` | `1` | Pace of the voice, 0.5 to 2; `0.8` is a fifth slower |
 | `VI_VOICE_EFFECT` | – | Robot voice: `monotone`, `tin`, `droid`, `toy` or `chip` |
 | `VI_COMMANDS` | – | Python file whose `handle(text, times)` gets every utterance before the LLM |
 | `VI_STOP_WORDS` | – | Words that interrupt an answer, comma-separated |
