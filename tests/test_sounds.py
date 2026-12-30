@@ -1,3 +1,4 @@
+import os
 import threading
 import time
 
@@ -83,6 +84,7 @@ def test_every_part_greets_on_its_own_and_one_after_the_other(monkeypatch):
     app.sounds.play = lambda *names: played.extend(names)
     monkeypatch.setattr(app, "_load_steps", lambda: {n: lambda: None for n in ("speech", "voice", "llm", "camera")})
     app._load()
+    assert played.pop(0) == "boot"
     assert sorted(played) == ["part", "part_llm", "part_speech", "part_voice"]
 
 
@@ -110,3 +112,66 @@ def test_muting_ends_a_sound_and_keeps_new_ones_from_starting(monkeypatch):
     player.start("waiting", loop=True)
     player.hush()
     assert len(started) == 2
+
+
+def _app_with_setup(monkeypatch, tmp_path, script, **kwargs):
+    setup = tmp_path / "setup.sh"
+    setup.write_text("#!/bin/sh\n" + script)
+    setup.chmod(0o755)
+    monkeypatch.setattr(cfg, "AUDIO_SETUP", str(setup))
+    app = EchoApp(lang="de", **kwargs)
+    app.said = []
+    monkeypatch.setattr(app.events, "emit", lambda state, **fields: app.said.append(fields))
+    return app
+
+
+def test_models_load_while_the_audio_is_still_being_set_up(monkeypatch, tmp_path):
+    ready = tmp_path / "ready"
+    app = _app_with_setup(monkeypatch, tmp_path,
+                          f"while [ ! -e {ready} ]; do sleep 0.05; done; echo VI_TEST_SINK=usb=1\n")
+    monkeypatch.setenv("VI_TEST_SINK", "")
+    played = []
+    app.sounds.play = lambda *names: played.append((names, os.environ["VI_TEST_SINK"]))
+    # The setup can only end after a model has been loaded.
+    monkeypatch.setattr(app, "_load_steps", lambda: {"voice": ready.touch})
+    app._load()
+    assert played == [(("boot",), "usb=1"), (("part_voice",), "usb=1")], "no sound before the devices are known"
+    assert [f["missing"] for f in app.said] == [["audio", "voice"], ["audio"], []]
+    assert app.said[-1]["microphone"] is True
+
+
+def test_without_audio_only_a_typed_conversation_goes_on(monkeypatch, tmp_path):
+    app = _app_with_setup(monkeypatch, tmp_path, "exit 1\n", typed_input=True, levels=True)
+    monkeypatch.setattr(app, "_load_steps", dict)
+    app._load()
+    assert app.no_audio and app._levels is None and app.said[-1]["microphone"] is False
+    app = _app_with_setup(monkeypatch, tmp_path, "exit 1\n")
+    monkeypatch.setattr(app, "_load_steps", dict)
+    with pytest.raises(RuntimeError, match="no microphone"):
+        app._load()
+
+
+def test_a_failing_part_does_not_wait_for_the_audio(monkeypatch, tmp_path):
+    app = _app_with_setup(monkeypatch, tmp_path, "exec sleep 60\n")
+    monkeypatch.setattr(app, "_load_steps", lambda: {"voice": lambda: 1 / 0})
+    started = time.monotonic()
+    with pytest.raises(ZeroDivisionError):
+        app._load()
+    assert time.monotonic() - started < 5
+
+
+def test_the_greeting_is_synthesized_only_once(monkeypatch, tmp_path):
+    monkeypatch.setattr(audio, "play_wav", lambda wav, **_: said.append(wav))
+    said, made = [], []
+
+    class Voice:
+        def synthesize(self, text):
+            made.append(text)
+            return text.encode()
+
+    for _ in range(2):
+        app = EchoApp(lang="de", greeting="Hallo!")
+        monkeypatch.setattr(app, "_cache_path", lambda text: tmp_path / "cache" / text)
+        app.synthesizer = Voice()
+        app._greet(audio.NoMicrophone())
+    assert said == [b"Hallo!"] * 2 and made == ["Hallo!"]

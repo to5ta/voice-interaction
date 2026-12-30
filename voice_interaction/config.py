@@ -102,6 +102,11 @@ BLOCK_SIZE = 1024
 INPUT_DEVICE = os.environ.get("VI_INPUT_DEVICE") or None
 OUTPUT_DEVICE = os.environ.get("VI_OUTPUT_DEVICE") or None
 
+# A command that prepares the audio devices while the models are already loading,
+# for robots whose sound service starts late. It may print NAME=value lines, which
+# become environment variables; if it fails, there is no microphone and speaker.
+AUDIO_SETUP = os.environ.get("VI_AUDIO_SETUP") or None
+
 # Run without microphone and speaker; useful together with --remote or --stdin.
 NO_AUDIO = os.environ.get("VI_NO_AUDIO") == "1"
 

@@ -279,6 +279,7 @@ CLI flags override them.
 | `VI_MODELS_DIR` | `models` | Where models live |
 | `VI_INPUT_DEVICE` | system default | Mic index or name substring |
 | `VI_OUTPUT_DEVICE` | system default | Speaker index or name substring |
+| `VI_AUDIO_SETUP` | – | Command that waits for the audio devices while the models already load; may print `NAME=value` lines |
 | `VI_NO_AUDIO` | – | `1` runs without microphone and speaker |
 | `VI_SILENCE_SEC` | `0.8` | Pause that ends an utterance |
 | `VI_SILENCE_THRESHOLD` | measured at startup | RMS speech threshold (0–32767) |

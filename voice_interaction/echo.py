@@ -8,7 +8,10 @@ import collections
 import concurrent.futures
 import hashlib
 import importlib.metadata
+import os
 import queue
+import shlex
+import subprocess
 import sys
 import threading
 import time
@@ -88,6 +91,9 @@ class EchoApp:
         self._mic_off = False  # switched off by hand, unlike the pauses while it speaks
         self._sound_off = threading.Event()
         self._cut = _Either(self._interrupted, self._sound_off)
+        self._audio_known = threading.Event()  # set once it is clear whether there is any
+        self._audio_process = None
+        self._loading_failed = threading.Event()
         self._levels = [] if levels and not self.no_audio else None
         self._in_turn = False
         self._times = {}  # wall clock of each step of the current turn
@@ -108,47 +114,103 @@ class EchoApp:
 
     def _load(self) -> None:
         """Load everything at once and keep the listener informed meanwhile: a
-        tone at the start, a spoken line, a tick while waiting, and a checkpoint
-        tone for every part that is done."""
+        tone at the start, a spoken line, a knock while waiting, and a greeting
+        for every part that is done."""
         started = time.monotonic()
         steps = self._load_steps()
+        if cfg.AUDIO_SETUP and not self.no_audio:
+            steps["audio"] = self._setup_audio
+        else:
+            self._audio_known.set()
         self.events.emit("loading", missing=sorted(steps), parts=self._parts(),
                          microphone=not self.no_audio)
-        self.sounds.start("boot")
+        progress = queue.Queue()
+        narrator = threading.Thread(target=self._narrate_loading, args=(progress,), daemon=True)
+        narrator.start()
         try:
-            self._run_steps(steps, started)
+            self._run_steps(steps, started, progress)
         except BaseException:
-            self.sounds.play("error")
+            had_audio = self._audio_known.is_set()
+            self._loading_failed.set()
+            self._audio_known.set()
+            progress.put(None)
+            self.sounds.hush()
+            narrator.join(timeout=5)
+            if had_audio:
+                self.sounds.play("error")
             raise
-        self.sounds.hush()
+        progress.put(None)
+        narrator.join()
 
-    def _run_steps(self, steps: dict, started: float) -> None:
+    def _run_steps(self, steps: dict, started: float, progress: queue.Queue) -> None:
         pool = concurrent.futures.ThreadPoolExecutor(len(steps))
         try:
             running = {pool.submit(load): name for name, load in steps.items()}
-            announcement = self._cached_speech(cfg.STARTUP_TEXT)
             while running:
-                if announcement and not self.no_audio and not self._sound_off.is_set():
-                    self.sounds.wait()  # let the boot tone finish
-                    audio.play_wav(announcement, device=self.output_device, interrupted=self._sound_off)
-                announcement = None
-                self.sounds.start("waiting", loop=True)
                 done, _ = concurrent.futures.wait(
                     running, return_when=concurrent.futures.FIRST_COMPLETED)
                 for future in done:
                     name = running.pop(future)
                     future.result()
                     print(f"{name} ready after {time.monotonic() - started:.1f}s")
-                    self.events.emit("loading", missing=sorted(running.values()))
-                    # Two at once are still heard one after the other.
-                    self.sounds.play(f"part_{name}" if f"part_{name}" in SOUNDS else "part")
+                    self.events.emit("loading", missing=sorted(running.values()),
+                                     **({"microphone": not self.no_audio} if name == "audio" else {}))
+                    progress.put(name)
                     if name == "voice" and cfg.STARTUP_TEXT:
-                        announcement = self._cache_speech(cfg.STARTUP_TEXT)
+                        self._cache_speech(cfg.STARTUP_TEXT)
         except BaseException:
+            self._loading_failed.set()  # before looking, the command may just be starting
             self._abort_loading()
+            if self._audio_process:
+                self._audio_process.terminate()
             raise
         finally:
             pool.shutdown()
+
+    def _narrate_loading(self, progress: queue.Queue) -> None:
+        """The audible side of loading, beside it so that nothing waits for a
+        tone. Parts that finish together are still heard one after the other."""
+        self._audio_known.wait()
+        if self.no_audio or self._loading_failed.is_set():
+            return
+        self.sounds.play("boot")
+        announcement = self._cached_speech(cfg.STARTUP_TEXT)
+        # Pointless once everything is there.
+        if announcement and None not in progress.queue and not self._sound_off.is_set():
+            audio.play_wav(announcement, device=self.output_device, interrupted=self._sound_off)
+        while not self._loading_failed.is_set():
+            if progress.empty():
+                self.sounds.start("waiting", loop=True)
+            name = progress.get()
+            if name is None:
+                break
+            if name != "audio":  # the boot tone has already said that
+                self.sounds.play(f"part_{name}" if f"part_{name}" in SOUNDS else "part")
+        self.sounds.hush()
+
+    def _setup_audio(self) -> None:
+        """Run the robot's own command that waits for its microphone and speaker."""
+        self._audio_process = subprocess.Popen(
+            shlex.split(cfg.AUDIO_SETUP), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            universal_newlines=True)
+        if self._loading_failed.is_set():
+            self._audio_process.terminate()
+        output, _ = self._audio_process.communicate()
+        if self._audio_process.returncode == 0:
+            for line in output.splitlines():
+                name, equals, value = line.partition("=")
+                if equals and name.isidentifier():
+                    os.environ[name] = value
+        elif self._loading_failed.is_set():
+            return
+        elif self.typed_input:
+            print("No microphone and speaker - questions only typed or from another program.")
+            self.no_audio = True
+            self.sounds = Sounds(0)
+            self._levels = None
+        else:
+            raise RuntimeError("no microphone and speaker found")
+        self._audio_known.set()
 
     def _abort_loading(self) -> None:
         """One part failed; tell the others not to keep waiting."""
@@ -379,13 +441,15 @@ class EchoApp:
             if chunk and not self._mic_off and spotter.heard(chunk):
                 self._interrupted.set()
 
-    def _speak(self, text: str) -> None:
+    def _speak(self, text: str, keep: bool = False) -> None:
+        """Say it; with `keep` the audio is stored for the next start."""
         self.events.emit("speaking", answer=text)
         if self._sound_off.is_set() and not self._turn:
             self.sounds.hush()
             return  # only to be read
         started = time.monotonic()
-        wav_bytes = self.synthesizer.synthesize(text)
+        wav_bytes = (keep and (self._cached_speech(text) or self._cache_speech(text))
+                     or self.synthesizer.synthesize(text))
         # Synthesis takes a moment on a Nano; "stop" may have come meanwhile.
         if self._interrupted.is_set():
             return
@@ -406,7 +470,7 @@ class EchoApp:
     def _greet(self, mic) -> None:
         mic.mute()
         try:
-            self._speak(self.greeting)
+            self._speak(self.greeting, keep=True)
         finally:
             mic.unmute()
 

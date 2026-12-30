@@ -11,13 +11,20 @@ import wave
 from typing import Iterator, Optional, Union
 
 import numpy as np
-import sounddevice as sd
 
 from . import config as cfg
 
 
+def _sd():
+    """Imported on first use, not before: PortAudio looks for devices when it is
+    loaded, and right after booting they may not be there yet (AUDIO_SETUP)."""
+    import sounddevice
+
+    return sounddevice
+
+
 def list_devices() -> str:
-    return str(sd.query_devices())
+    return str(_sd().query_devices())
 
 
 def resolve_device(device: Union[int, str, None], want_input: bool) -> Optional[int]:
@@ -31,7 +38,7 @@ def resolve_device(device: Union[int, str, None], want_input: bool) -> Optional[
         return int(device)
 
     needle = str(device).lower()
-    for index, info in enumerate(sd.query_devices()):
+    for index, info in enumerate(_sd().query_devices()):
         channels = info["max_input_channels"] if want_input else info["max_output_channels"]
         if channels > 0 and needle in info["name"].lower():
             return index
@@ -49,7 +56,7 @@ class Microphone:
         self.sample_rate = sample_rate or cfg.SAMPLE_RATE
         self.block_size = block_size or cfg.BLOCK_SIZE
         self._queue: queue.Queue = queue.Queue()
-        self._stream: Optional[sd.RawInputStream] = None
+        self._stream = None
         self._muted = False
 
     def _callback(self, indata, frames, time_info, status):
@@ -57,7 +64,7 @@ class Microphone:
             self._queue.put(bytes(indata))
 
     def __enter__(self):
-        self._stream = sd.RawInputStream(
+        self._stream = _sd().RawInputStream(
             samplerate=self.sample_rate,
             blocksize=self.block_size,
             device=self.device,
@@ -152,8 +159,8 @@ def play_wav(wav_bytes: bytes, device=None, interrupted=None) -> None:
     if interrupted is not None:
         play_samples([samples], sample_rate, device=device, interrupted=interrupted)
         return
-    sd.play(samples, samplerate=sample_rate, device=out_device)
-    sd.wait()
+    _sd().play(samples, samplerate=sample_rate, device=out_device)
+    _sd().wait()
 
 
 def play_samples(parts, sample_rate: int, device=None, loop: bool = False,
@@ -165,7 +172,7 @@ def play_samples(parts, sample_rate: int, device=None, loop: bool = False,
     parts = list(parts)
     # Only this thread touches the stream; the other one just sets the flag.
     # A fifth of a second of buffer: a Nano that is loading models misses more.
-    with sd.OutputStream(samplerate=sample_rate, device=out_device, latency=0.2,
+    with _sd().OutputStream(samplerate=sample_rate, device=out_device, latency=0.2,
                          channels=1, dtype="int16") as stream:
         while parts:
             samples = parts[0]
